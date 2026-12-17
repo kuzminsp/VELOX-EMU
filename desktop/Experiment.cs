@@ -85,7 +85,7 @@ namespace VeloxEmu
     {
         public static int Main(string[] args)
         {
-            try{if(args.Length!=1)throw new ArgumentException("Usage: VELOX-Experiment.exe config.json");return Experiment.Execute(args[0]);}
+            try{Console.InputEncoding=new UTF8Encoding(false);if(args.Length!=1)throw new ArgumentException("Usage: VELOX-Experiment.exe config.json");return Experiment.Execute(args[0]);}
             catch(Exception e){Console.Error.WriteLine(e);return 1;}
         }
     }

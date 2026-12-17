@@ -420,15 +420,18 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
     let mut out = io::stdout().lock();
     writeln!(out, "{}", json!({"ok":true,"state":session.state()}))?;
     out.flush()?;
-    for line in io::stdin().lock().lines() {
+    for (index, line) in io::stdin().lock().lines().enumerate() {
         let line = line?;
-        let parsed = serde_json::from_str::<Value>(&line);
+        let parsed = parse_request_line(&line, index == 0);
         let quit = parsed.as_ref().is_ok_and(|value| value["op"] == "quit");
         let response = match parsed {
             Ok(value) => session.request(&value).unwrap_or_else(
                 |error| json!({"ok":false,"error":error.to_string(),"state":session.state()}),
             ),
-            Err(error) => json!({"ok":false,"error":error.to_string()}),
+            Err(error) => {
+                let prefix = line.as_bytes().iter().take(8).copied().collect::<Vec<_>>();
+                json!({"ok":false,"error":format!("{error}; request prefix bytes={prefix:02x?}")})
+            }
         };
         writeln!(out, "{response}")?;
         out.flush()?;
@@ -439,9 +442,30 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// .NET Framework may emit a UTF-8 preamble when opening a redirected stdin.
+// Accept one optional BOM at the start of the stream, not in later requests.
+fn parse_request_line(line: &str, first: bool) -> serde_json::Result<Value> {
+    let payload = if first {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    };
+    serde_json::from_str(payload)
+}
+
 #[cfg(test)]
 mod gpio_stats_tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_initial_utf8_bom() {
+        let request = r#"{"op":"adc","channel":0,"value":384}"#;
+        let with_bom = format!("\u{feff}{request}");
+        assert_eq!(parse_request_line(&with_bom, true).unwrap()["op"], "adc");
+        assert_eq!(parse_request_line(request, false).unwrap()["channel"], 0);
+        assert!(parse_request_line(&with_bom, false).is_err());
+        assert!(parse_request_line("not json", true).is_err());
+    }
 
     #[test]
     fn measures_complete_period_and_unknown_time() {

@@ -85,6 +85,9 @@ jobs:
       - name: Test RISC-V machine and WCH peripherals
         run: cargo test --locked --release -p remu-machines --target x86_64-pc-windows-msvc riscv::tests -- --nocapture
 
+      - name: Test JSON session framing
+        run: cargo test --locked --release -p remu-cli --target x86_64-pc-windows-msvc accepts_only_initial_utf8_bom -- --nocapture
+
       - name: Run CH32V003 native flash image
         shell: pwsh
         run: |
