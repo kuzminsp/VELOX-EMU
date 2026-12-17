@@ -1,0 +1,97 @@
+name: Windows x64 - VELOX-EMU
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-build.yml"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: velox-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Prepare Rust MSVC
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Build native Windows executable
+        run: cargo build --locked --release -p remu-cli --target x86_64-pc-windows-msvc
+
+      - name: Start executable and check target
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/remu.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "remu --version failed" }
+          $targets = & $exe targets
+          if ($LASTEXITCODE -ne 0) { throw "remu targets failed" }
+          $targets | Write-Output
+          if (($targets -join "`n") -notmatch 'ch32v003') { throw "CH32V003 target missing" }
+
+      - name: Test RISC-V machine and WCH peripherals
+        run: cargo test --locked --release -p remu-machines --target x86_64-pc-windows-msvc riscv::tests -- --nocapture
+
+      - name: Run CH32V003 native flash image
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/remu.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+          # RV32E test: enable GPIOC clock, configure PC1 as push-pull output,
+          # set PC1 high, then report zero to the emulator exit mailbox.
+          # The mailbox is a test-only emulator convention, not real silicon.
+          $hex = 'B712024003A382011363030123AC6200B712014003A302001373F3F01363030123A062001303200023A86200930200FF23A0020073001000'
+          [IO.File]::WriteAllBytes((Join-Path $PWD 'dist/ch32v003-smoke.bin'), [Convert]::FromHexString($hex))
+          & $exe firmware boot --target ch32v003 --image dist/ch32v003-smoke.bin --max-instructions 1000 --result dist/smoke.json --vcd dist/smoke.vcd
+          if ($LASTEXITCODE -ne 0) { throw "Firmware boot failed" }
+          $result = Get-Content dist/smoke.json -Raw | ConvertFrom-Json
+          if ($result.target -ne 'ch32v003' -or $result.reason -ne 'Halted' -or $result.exit_code -ne 0) {
+            Get-Content dist/smoke.json
+            throw "Unexpected smoke result"
+          }
+          if (-not (Select-String -Path dist/smoke.vcd -SimpleMatch '$scope module gpio $end' -Quiet)) {
+            throw 'GPIO waveform missing'
+          }
+          Write-Host 'CH32V003 native-image smoke test passed'
+
+      - name: Package tested executable
+        shell: pwsh
+        run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
+          Copy-Item LICENSE, LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_LICENSES.md dist/
+          $hash = (Get-FileHash dist/remu.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  remu.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/BUILD-COMMIT.txt
+
+      - name: Upload verified Windows package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: VELOX-EMU-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
