@@ -8,6 +8,7 @@ on:
       - ".github/workflows/windows-build.yml"
       - "crates/**"
       - "desktop/**"
+      - "VERSION"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -31,6 +32,127 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+
+      - name: Resolve build version
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Build Windows desktop frontend
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw ".NET Framework C# compiler not found" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $src = (Resolve-Path 'desktop\VeloxEmu.cs').Path
+          $debug = (Resolve-Path 'desktop\LiveDebug.cs').Path
+          $out = Join-Path (Resolve-Path dist).Path 'VELOX-EMU.exe'
+          Copy-Item VERSION dist/VERSION
+          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src" "$debug"
+          if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
+
+      - name: Build native Windows executable
+        run: cargo build --locked --release -p remu-cli --target x86_64-pc-windows-msvc
+
+      - name: Start executable and check target
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/remu.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "remu --version failed" }
+          $targets = & $exe targets
+          if ($LASTEXITCODE -ne 0) { throw "remu targets failed" }
+          $targets | Write-Output
+          if (($targets -join "`n") -notmatch 'ch32v003') { throw "CH32V003 target missing" }
+
+      - name: Test RISC-V machine and WCH peripherals
+        run: cargo test --locked --release -p remu-machines --target x86_64-pc-windows-msvc riscv::tests -- --nocapture
+
+      - name: Run CH32V003 native flash image
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/remu.exe"
+          New-Item -ItemType Directory -Force dist | Out-Null
+
+          # RV32E test: enable GPIOC clock, configure PC1 as push-pull output,
+          # set PC1 high, then report zero to the emulator exit mailbox.
+          # The mailbox is a test-only emulator convention, not real silicon.
+          $hex = 'B712024003A382011363030123AC6200B712014003A302001373F3F01363030123A062001303200023A86200930200FF23A0020073001000'
+          [IO.File]::WriteAllBytes((Join-Path $PWD 'dist/ch32v003-smoke.bin'), [Convert]::FromHexString($hex))
+          & $exe firmware boot --target ch32v003 --image dist/ch32v003-smoke.bin --max-instructions 1000 --result dist/smoke.json --vcd dist/smoke.vcd
+          if ($LASTEXITCODE -ne 0) { throw "Firmware boot failed" }
+          $result = Get-Content dist/smoke.json -Raw | ConvertFrom-Json
+          if ($result.target -ne 'ch32v003' -or $result.reason -ne 'Halted' -or $result.exit_code -ne 0) {
+            Get-Content dist/smoke.json
+            throw "Unexpected smoke result"
+          }
+          if (-not (Select-String -Path dist/smoke.vcd -SimpleMatch '$scope module gpio $end' -Quiet)) {
+            throw 'GPIO waveform missing'
+          }
+          Write-Host 'CH32V003 native-image smoke test passed'
+          [IO.File]::WriteAllBytes((Join-Path $PWD 'dist/ch32v003-adc-demo.bin'), [Convert]::FromHexString('b722014093820240370340001303130023a4620083a3c2046ff09fff'))
+
+      - name: Preserve verified engine for desktop-only retesting
+        shell: pwsh
+        run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/ENGINE-COMMIT.txt
+
+      - name: Upload tested core checkpoint
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: VELOX-EMU-v${{ env.VELOX_BUILD }}-core-checkpoint
+          path: |
+            dist/remu.exe
+            dist/ch32v003-smoke.bin
+            dist/ch32v003-adc-demo.bin
+            dist/smoke.json
+            dist/smoke.vcd
+            dist/ENGINE-COMMIT.txt
+            dist/VERSION
+          retention-days: 7
+
+      - name: Test Windows desktop frontend with real emulator
+        shell: pwsh
+        run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
+          $exe = (Resolve-Path dist/VELOX-EMU.exe).Path
+          $report = Join-Path (Resolve-Path dist).Path 'GUI-SELF-TEST.txt'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Desktop self-test failed" }
+          if (-not (Select-String -Path $report -SimpleMatch 'PASS:' -Quiet)) { throw "Desktop self-test did not report PASS" }
+
+      - name: Package tested executable
+        shell: pwsh
+        run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
+          Copy-Item LICENSE, LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_LICENSES.md dist/
+          Copy-Item desktop/README.ru.md dist/README-GUI.ru.md
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/BUILD-COMMIT.txt
+
+      - name: Upload verified Windows package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: VELOX-EMU-v${{ env.VELOX_BUILD }}-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+) { throw "Invalid VERSION" }
+          $short = (git rev-parse --short=8 HEAD).Trim()
+          "VELOX_VERSION=$version" >> $env:GITHUB_ENV
+          "VELOX_BUILD=$version-$short" >> $env:GITHUB_ENV
 
       - name: Prepare Rust MSVC
         shell: pwsh
