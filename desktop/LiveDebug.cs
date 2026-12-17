@@ -297,7 +297,7 @@ namespace VeloxEmu
     sealed class LiveWindow : Form
     {
         readonly TextBox path = new TextBox(), bpAddress = new TextBox(), memoryAddress = new TextBox(), writeHex = new TextBox();
-        readonly NumericUpDown budget = new NumericUpDown(), memLength = new NumericUpDown(), adcValue = new NumericUpDown();
+        readonly NumericUpDown budget = new NumericUpDown(), memLength = new NumericUpDown(), adcValue = new NumericUpDown(), traceFrom = new NumericUpDown(), traceTo = new NumericUpDown();
         readonly ComboBox pin = new ComboBox(), logic = new ComboBox(), adcChannel = new ComboBox(), periph = new ComboBox();
         readonly Label status = new Label(), note = new Label();
         readonly Button load, step, play, pause, closeSession, addBp, removeBp, readMemory, writeMemory, readPeriph, drivePin, setAdc, refreshTrace, output;
@@ -376,7 +376,13 @@ namespace VeloxEmu
             setAdc=B("Задать ADC",120); adcbar.Controls.AddRange(new Control[]{L("Канал ADC:"),adcChannel,L("Код 0–1023:"),adcValue,setAdc,L("Ввод кода, не электрическое напряжение")});
             chipLayout.Controls.Add(diagram,0,2);
             var wLayout=Layout(2); waveTab.Controls.Add(wLayout); var wBar=Flow(); wLayout.Controls.Add(wBar,0,0);
-            refreshTrace=B("Обновить VCD",140); wBar.Controls.Add(refreshTrace); note.AutoSize=true;wBar.Controls.Add(note);
+            refreshTrace=B("Обновить VCD",140);
+            traceFrom.Maximum=traceTo.Maximum=1000000000000M; traceTo.Value=1; traceFrom.Width=100; traceTo.Width=100;
+            var entire=B("Весь интервал",120);
+            wBar.Controls.AddRange(new Control[]{refreshTrace,L("Тики от"),traceFrom,L("до"),traceTo,entire,note});
+            note.AutoSize=true;
+            traceFrom.ValueChanged+=delegate{UpdateWave();};traceTo.ValueChanged+=delegate{UpdateWave();};
+            entire.Click+=delegate{if(waveform.Trace!=null){traceFrom.Value=0;traceTo.Value=traceTo.Maximum;UpdateWave();}};
             var wSplit=new SplitContainer{Dock=DockStyle.Fill,Size=new Size(1000,450),SplitterDistance=310,Panel1MinSize=180,Panel2MinSize=300};
             wLayout.Controls.Add(wSplit,0,1); signals.Dock=DockStyle.Fill;signals.CheckOnClick=true;signals.HorizontalScrollbar=true;wSplit.Panel1.Controls.Add(signals);wSplit.Panel2.Controls.Add(waveform);
             signals.ItemCheck+=delegate(object sender,ItemCheckEventArgs e){if(e.NewValue==CheckState.Checked&&e.CurrentValue!=CheckState.Checked&&signals.CheckedItems.Count>=6)e.NewValue=CheckState.Unchecked;if(IsHandleCreated)BeginInvoke((MethodInvoker)UpdateWave);};
@@ -543,11 +549,12 @@ namespace VeloxEmu
             waveform.Trace=t;signals.Items.Clear();
             var ordered=t.Signals.Where(s=>s.Name.Contains(".gpioa.")||s.Name.Contains(".gpioc.")||s.Name.Contains(".gpiod.")).OrderByDescending(s=>s.Changes.Count>1).ThenBy(s=>s.Name).ToList();
             for(int i=0;i<ordered.Count;i++)signals.Items.Add(ordered[i],previously.Count>0?previously.Contains(ordered[i].Name):i<4);
-            note.Text=t.Truncated?"Первые 250 000 записей":"Тики 0–"+t.End+" · 0 низкий, 1 высокий, Z/X неопределённые";
+            note.Text=t.Truncated?"Первые 250 000 записей":t.End+" тиков · Z/X — отдельно";
+            traceFrom.Value=0;traceFrom.Maximum=traceTo.Maximum=Math.Max(1M,(decimal)t.End);traceTo.Value=traceTo.Maximum;
             UpdateWave();
         }
         void UpdateWave()
-        {if(waveform.Trace==null)return;waveform.From=0;waveform.To=Math.Max(1UL,waveform.Trace.End);waveform.Selected=signals.CheckedItems.Cast<Signal>().Take(6).ToList();waveform.Invalidate();}
+        {if(waveform.Trace==null)return;waveform.From=(ulong)traceFrom.Value;waveform.To=(ulong)traceTo.Value;waveform.Selected=signals.CheckedItems.Cast<Signal>().Take(6).ToList();waveform.Invalidate();}
         static PeripheralGroup[] Peripherals()
         {
             var groups=new List<PeripheralGroup>();

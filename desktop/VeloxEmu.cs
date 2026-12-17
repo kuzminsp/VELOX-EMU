@@ -202,6 +202,17 @@ namespace VeloxEmu
         public List<Signal> Signals = new List<Signal>();
         public ulong End;
         public bool Truncated;
+        static IEnumerable<string> SharedLines(string file)
+        {
+            // Windows requires the reader to share write access with the live writer.
+            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null) yield return line;
+            }
+        }
+
         public static Vcd Read(string file)
         {
             var trace = new Vcd();
@@ -209,7 +220,7 @@ namespace VeloxEmu
             var ids = new Dictionary<string, Signal>();
             ulong tick = 0;
             int count = 0;
-            foreach (string line in File.ReadLines(file))
+            foreach (string line in SharedLines(file))
             {
                 string s = line.Trim();
                 if (s.Length == 0) continue;
@@ -642,12 +653,15 @@ namespace VeloxEmu
                 Check(v.Signals.Any(x=>x.Name.EndsWith(".gpioc.pin1")&&x.Changes.Any(y=>y.Value=="1")),"continuous live VCD");
             }
             string adc=Path.Combine(root,"adc.bin");
-            File.WriteAllBytes(adc,LiveSession.Unhex("b722014093820240370340001303130023a4620083a3c2046f000000"));
+            File.WriteAllBytes(adc,LiveSession.Unhex("b722014093820240370340001303130023a4620083a3c2046ff09fff"));
             using(var live=new LiveSession(adc,root))
             {
                 live.Send(LiveSession.Request("adc","channel",0,"value",731));
                 live.Send(LiveSession.Request("run","count",6));
                 Check(RegisterValue(live,"x7")==731,"ADC guest read uses host sample");
+                live.Send(LiveSession.Request("adc","channel",0,"value",123));
+                live.Send(LiveSession.Request("run","count",3));
+                Check(RegisterValue(live,"x7")==123,"ADC changed between runs without reset");
             }
             string hex=Path.Combine(root,"demo.hex"), elf=Path.Combine(root,"demo.elf");
             File.WriteAllText(hex,IHex(firmware),Encoding.ASCII);File.WriteAllBytes(elf,Elf(firmware));

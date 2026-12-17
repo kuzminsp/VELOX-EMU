@@ -69,7 +69,9 @@ impl Session {
         let mut pins = serde_json::Map::new();
         for physical in [1, 3, 5, 6, 7, 8] {
             for &(port, bit, name) in package_pad(physical).expect("known package pin") {
-                let level = self.machine.velox_gpio_level(port, bit)
+                let level = self
+                    .machine
+                    .velox_gpio_level(port, bit)
                     .map_or_else(|_| "?".to_owned(), |value| value.to_string());
                 pins.insert(name.to_owned(), json!(level));
             }
@@ -88,7 +90,10 @@ impl Session {
 
     fn one_run(&mut self, count: u64) -> Result<(), Box<dyn Error>> {
         let result = self.machine.run(
-            RunLimits { instructions: Some(count), deadline: None },
+            RunLimits {
+                instructions: Some(count),
+                deadline: None,
+            },
             self.trace.as_mut().map(|sink| sink as &mut dyn TraceSink),
         )?;
         self.instructions = self.instructions.saturating_add(result.stats.instructions);
@@ -146,7 +151,9 @@ impl Session {
                 if length == 0 || length > 16_384 || !memory_range(address, length, false) {
                     return Err("read must lie within mapped Flash or SRAM".into());
                 }
-                payload = json!(hex::encode(self.machine.debug_read_memory(address, length as usize)?));
+                payload = json!(hex::encode(
+                    self.machine.debug_read_memory(address, length as usize)?
+                ));
             }
             "write" => {
                 let address = number(input, "address")?;
@@ -216,24 +223,41 @@ impl Session {
 }
 
 fn number(input: &Value, key: &str) -> Result<u64, Box<dyn Error>> {
-    input[key].as_u64().ok_or_else(|| format!("missing or invalid {key}").into())
+    input[key]
+        .as_u64()
+        .ok_or_else(|| format!("missing or invalid {key}").into())
 }
 
 fn memory_range(address: u64, length: u64, write: bool) -> bool {
-    let Some(end) = address.checked_add(length) else { return false; };
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
     (address >= 0x2000_0000 && end <= 0x2000_0800)
-        || (!write && ((address < 0x4000 && end <= 0x4000)
-            || (address >= 0x0800_0000 && end <= 0x0800_4000)))
+        || (!write
+            && ((address < 0x4000 && end <= 0x4000)
+                || (address >= 0x0800_0000 && end <= 0x0800_4000)))
 }
 
 pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
     let bytes = fs::read(&args.image)?;
-    let ext = args.image.extension().and_then(|value| value.to_str())
-        .unwrap_or("").to_ascii_lowercase();
+    let ext = args
+        .image
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let image = match ext.as_str() {
         "elf" => FirmwareImage::parse(&bytes)?,
-        "bin" => native_firmware::byte_addressed_image(TargetId::Ch32v003, FirmwareFormatArg::RawBin, &bytes)?,
-        "hex" => native_firmware::byte_addressed_image(TargetId::Ch32v003, FirmwareFormatArg::IntelHex, &bytes)?,
+        "bin" => native_firmware::byte_addressed_image(
+            TargetId::Ch32v003,
+            FirmwareFormatArg::RawBin,
+            &bytes,
+        )?,
+        "hex" => native_firmware::byte_addressed_image(
+            TargetId::Ch32v003,
+            FirmwareFormatArg::IntelHex,
+            &bytes,
+        )?,
         _ => return Err("expected .bin, .hex or .elf".into()),
     };
     let mut machine = RiscVMachine::new(TargetId::Ch32v003)?;
@@ -244,7 +268,8 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
         for segment in &image.segments {
             if let Some(load_address) = segment.load_address {
                 let size = segment.initialized_size;
-                if size > 0 && size <= segment.data.len()
+                if size > 0
+                    && size <= segment.data.len()
                     && memory_range(load_address, size as u64, false)
                     && load_address < 0x2000_0000
                 {
@@ -253,9 +278,16 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    let mut trace = args.vcd.as_ref().map(|path| File::create(path).map(|file| LiveTrace {
-        writer: VcdWriter::new(file, Timescale::Nanosecond), started: false,
-    })).transpose()?;
+    let mut trace = args
+        .vcd
+        .as_ref()
+        .map(|path| {
+            File::create(path).map(|file| LiveTrace {
+                writer: VcdWriter::new(file, Timescale::Nanosecond),
+                started: false,
+            })
+        })
+        .transpose()?;
     if let Some(sink) = &mut trace {
         let hub = machine.signal_hub();
         hub.with_registry(|registry| sink.begin(registry))?;
@@ -264,8 +296,14 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
         sink.finish()?;
     }
     let mut session = Session {
-        machine, trace, breakpoints: BTreeSet::new(), reason: "Ready".into(),
-        instructions: 0, ticks: 0, exit: None, uart: Vec::new(),
+        machine,
+        trace,
+        breakpoints: BTreeSet::new(),
+        reason: "Ready".into(),
+        instructions: 0,
+        ticks: 0,
+        exit: None,
+        uart: Vec::new(),
     };
     let mut out = io::stdout().lock();
     writeln!(out, "{}", json!({"ok":true,"state":session.state()}))?;
@@ -275,12 +313,16 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
         let parsed = serde_json::from_str::<Value>(&line);
         let quit = parsed.as_ref().is_ok_and(|value| value["op"] == "quit");
         let response = match parsed {
-            Ok(value) => session.request(&value).unwrap_or_else(|error| json!({"ok":false,"error":error.to_string(),"state":session.state()})),
+            Ok(value) => session.request(&value).unwrap_or_else(
+                |error| json!({"ok":false,"error":error.to_string(),"state":session.state()}),
+            ),
             Err(error) => json!({"ok":false,"error":error.to_string()}),
         };
         writeln!(out, "{response}")?;
         out.flush()?;
-        if quit { break; }
+        if quit {
+            break;
+        }
     }
     Ok(())
 }

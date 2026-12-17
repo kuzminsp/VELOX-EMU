@@ -91,6 +91,26 @@ jobs:
             throw 'GPIO waveform missing'
           }
           Write-Host 'CH32V003 native-image smoke test passed'
+          [IO.File]::WriteAllBytes((Join-Path $PWD 'dist/ch32v003-adc-demo.bin'), [Convert]::FromHexString('b722014093820240370340001303130023a4620083a3c2046ff09fff'))
+
+      - name: Preserve verified engine for desktop-only retesting
+        shell: pwsh
+        run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/ENGINE-COMMIT.txt
+
+      - name: Upload tested core checkpoint
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: VELOX-EMU-v0.3-core-checkpoint
+          path: |
+            dist/remu.exe
+            dist/ch32v003-smoke.bin
+            dist/ch32v003-adc-demo.bin
+            dist/smoke.json
+            dist/smoke.vcd
+            dist/ENGINE-COMMIT.txt
+          retention-days: 7
 
       - name: Test Windows desktop frontend with real emulator
         shell: pwsh

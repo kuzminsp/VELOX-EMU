@@ -42,8 +42,8 @@ use debug_command::{gdb, script};
 mod firmware_command;
 use firmware_command::firmware;
 mod native_firmware;
-mod velox_session;
 mod run_command;
+mod velox_session;
 use run_command::{
     inspect, list_targets, parse_address, parse_signal_stop, parse_stimulus, run, run_loaded,
 };
