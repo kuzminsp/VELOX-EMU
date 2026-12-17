@@ -54,6 +54,7 @@ namespace VeloxEmu
     {
         public static readonly string Home = AppDomain.CurrentDomain.BaseDirectory;
         public static readonly string Exe = Path.Combine(Home, "remu.exe");
+        public static string Version { get { string p=Path.Combine(Home,"VERSION"); return File.Exists(p)?File.ReadAllText(p).Trim():"development"; } }
         public static string OutputRoot
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "VELOX-EMU", "Runs"); }
@@ -386,7 +387,7 @@ namespace VeloxEmu
 
         public MainWindow()
         {
-            Text = "VELOX-EMU 0.3  |  CH32V003";
+            Text = "VELOX-EMU " + Runner.Version + "  |  CH32V003";
             Width = 1130; Height = 800; MinimumSize = new Size(850, 650);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 10F);
@@ -671,6 +672,28 @@ namespace VeloxEmu
             Check(RvDecode.Decode(new byte[]{1,0},0,0)=="c.nop","RVC disassembler");
         }
 
+        static void Pwm(string root)
+        {
+            foreach(int duty in new[]{25,50,75})
+            {
+                string image=Path.Combine(Runner.Home,"ch32v003-pwm"+duty+".bin");
+                using(var live=new LiveSession(image,root))
+                {
+                    live.Send(LiveSession.Request("run","count",1000));
+                    var all=(Dictionary<string,object>)live.State["gpio_stats"];
+                    var m=GpioMeasurement.Read((Dictionary<string,object>)all["PC1"]);
+                    Check(m.Period==100 && m.Pulse==(ulong)duty,"PWM exact period/duty "+duty);
+                    Check(m.Edges>=18 && m.High+m.Low+m.Z+m.X==LiveSession.U64(live.State,"ticks"),"GPIO accounting "+duty);
+                }
+            }
+            var motor=new MotorModel();
+            motor.AdvanceDuty(4800000,1);
+            Check(Math.Abs(motor.Speed-(1-Math.Exp(-1)))<1e-9,"motor rise");
+            motor.AdvanceDuty(4800000,0);
+            Check(Math.Abs(motor.Speed-(1-Math.Exp(-1))*Math.Exp(-1))<1e-9,"motor fall");
+            motor.Reset();Check(motor.Speed==0,"motor reset");
+        }
+
         public static void Run(string report)
         {
             string root = Path.Combine(Path.GetTempPath(), "VELOX test " + Guid.NewGuid().ToString("N"));
@@ -696,6 +719,7 @@ namespace VeloxEmu
                 var trace = Vcd.Read(testVcd);
                 Check(trace.End == 15 && trace.Signals[0].Changes[2].Value == "z" && trace.Signals[1].Changes[1].Value == "1010", "VCD parser");
                 Live(bin,root);
+                Pwm(root);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var debug = new LiveWindow(bin)) { debug.PerformLayout(); }
