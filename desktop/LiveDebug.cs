@@ -313,7 +313,7 @@ namespace VeloxEmu
         bool busy, running, pauseRequested;
         public LiveWindow(string initial)
         {
-            Text = "VELOX-EMU 0.3 | Живая отладка CH32V003J4M6";
+            Text = "VELOX-EMU 0.4-dev | Живая отладка CH32V003J4M6";
             Width = 1230; Height = 825; MinimumSize = new Size(900, 690); StartPosition = FormStartPosition.CenterParent;
             Font = new Font("Segoe UI", 10F); BackColor = Color.FromArgb(242, 245, 248);
             var root = new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(10), ColumnCount=1, RowCount=4 };
@@ -387,6 +387,35 @@ namespace VeloxEmu
             wLayout.Controls.Add(wSplit,0,1); signals.Dock=DockStyle.Fill;signals.CheckOnClick=true;signals.HorizontalScrollbar=true;wSplit.Panel1.Controls.Add(signals);wSplit.Panel2.Controls.Add(waveform);
             signals.ItemCheck+=delegate(object sender,ItemCheckEventArgs e){if(e.NewValue==CheckState.Checked&&e.CurrentValue!=CheckState.Checked&&signals.CheckedItems.Count>=6)e.NewValue=CheckState.Unchecked;if(IsHandleCreated)BeginInvoke((MethodInvoker)UpdateWave);};
             SetupText(uart);uartTab.Controls.Add(uart);
+            var labTab=new TabPage("Лаборатория");
+            tabs.TabPages.Add(labTab);
+            var lab=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
+            labTab.Controls.Add(lab);
+            lab.Controls.Add(L("Функциональный стенд: PA2 — аналоговый датчик, PC2 — кнопка, PC1 — LED."));
+            var led=L("LED PC1: —"); lab.Controls.Add(led);
+            var temperature=new NumericUpDown{Minimum=0,Maximum=50,DecimalPlaces=1,Increment=0.5M,Value=24,Width=100};
+            lab.Controls.Add(L("Температура, °C (условная шкала 0–50)"));lab.Controls.Add(temperature);
+            var applyTemp=B("Подать температуру",190);lab.Controls.Add(applyTemp);
+            var button=B("Кнопка PC2: 0",190);lab.Controls.Add(button);
+            var release=B("Отключить PC2 (Z)",190);lab.Controls.Add(release);
+            var pot=new TrackBar{Minimum=0,Maximum=1023,Value=512,TickFrequency=128,Width=400};
+            lab.Controls.Add(L("Потенциометр PA2 (альтернатива термодатчику)"));lab.Controls.Add(pot);
+            var applyPot=B("Подать код АЦП",190);lab.Controls.Add(applyPot);
+            bool pressed=false;
+            applyTemp.Click+=async delegate{await QueueInput(LiveSession.Request("adc","channel",0,"value",(int)Math.Round(temperature.Value*1023M/50M)));};
+            applyPot.Click+=async delegate{await QueueInput(LiveSession.Request("adc","channel",0,"value",pot.Value));};
+            button.Click+=async delegate{pressed=!pressed;button.Text="Кнопка PC2: "+(pressed?"1":"0");await QueueInput(LiveSession.Request("pin","pin",6,"value",pressed?"1":"0"));};
+            release.Click+=async delegate{pressed=false;button.Text="Кнопка PC2: 0";await QueueInput(LiveSession.Request("pin","pin",6,"value","z"));};
+            var labTimer=new System.Windows.Forms.Timer{Interval=100};
+            labTimer.Tick+=delegate{
+                bool enabled=session!=null&&(!busy||running);
+                applyTemp.Enabled=applyPot.Enabled=button.Enabled=release.Enabled=enabled;
+                object v;string level=diagram.Levels!=null&&diagram.Levels.TryGetValue("PC1",out v)&&session!=null?Convert.ToString(v):"—";
+                led.Text="LED PC1: "+(level=="1"?"ВКЛ":level=="0"?"ВЫКЛ":level);
+                led.ForeColor=level=="1"?Color.Green:Color.Gray;
+            };
+            labTimer.Start();FormClosed+=delegate{labTimer.Stop();labTimer.Dispose();};
+
 
             load.Click+=async delegate{await LoadFirmware();};
             step.Click+=async delegate{await Action(LiveSession.Request("step"),true);};
