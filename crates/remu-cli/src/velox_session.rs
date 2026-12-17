@@ -17,24 +17,131 @@ pub(super) struct SessionArgs {
     vcd: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy)]
+struct GpioStats {
+    level: Logic,
+    at: u64,
+    durations: [u64; 4],
+    edges: u64,
+    rise: Option<u64>,
+    fall: Option<u64>,
+    period: Option<u64>,
+    pulse: Option<u64>,
+}
+
+impl GpioStats {
+    fn new(level: Logic) -> Self {
+        Self {
+            level,
+            at: 0,
+            durations: [0; 4],
+            edges: 0,
+            rise: None,
+            fall: None,
+            period: None,
+            pulse: None,
+        }
+    }
+
+    fn index(level: Logic) -> usize {
+        match level {
+            Logic::Zero => 0,
+            Logic::One => 1,
+            Logic::Z => 2,
+            Logic::X => 3,
+        }
+    }
+
+    fn change(&mut self, at: u64, next: Logic) {
+        if at < self.at || next == self.level {
+            return;
+        }
+        let index = Self::index(self.level);
+        self.durations[index] += at - self.at;
+        match (self.level, next) {
+            (Logic::Zero, Logic::One) => {
+                self.edges += 1;
+                if let (Some(rise), Some(fall)) = (self.rise, self.fall) {
+                    if at > rise && fall >= rise && fall <= at {
+                        self.period = Some(at - rise);
+                        self.pulse = Some(fall - rise);
+                    }
+                }
+                self.rise = Some(at);
+                self.fall = None;
+            }
+            (Logic::One, Logic::Zero) => {
+                self.edges += 1;
+                self.fall = Some(at);
+            }
+            _ => {
+                self.rise = None;
+                self.fall = None;
+                self.period = None;
+                self.pulse = None;
+            }
+        }
+        self.level = next;
+        self.at = at;
+    }
+
+    fn snapshot(&self, now: u64) -> Value {
+        let mut d = self.durations;
+        d[Self::index(self.level)] += now.saturating_sub(self.at);
+        json!({
+            "low_ticks": d[0], "high_ticks": d[1], "z_ticks": d[2],
+            "x_ticks": d[3], "edges": self.edges, "period_ticks": self.period,
+            "pulse_ticks": self.pulse
+        })
+    }
+}
+
 struct LiveTrace {
-    writer: VcdWriter<File>,
+    writer: Option<VcdWriter<File>>,
     started: bool,
+    pads: std::collections::BTreeMap<remu_signals::SignalId, (String, GpioStats)>,
 }
 
 impl TraceSink for LiveTrace {
     fn begin(&mut self, registry: &SignalRegistry) -> Result<(), TraceError> {
         if !self.started {
-            self.writer.begin(registry)?;
+            for descriptor in registry.descriptors() {
+                let path = &descriptor.path;
+                for physical in [1, 3, 5, 6, 7, 8] {
+                    for &(port, bit, name) in package_pad(physical).expect("known package pin") {
+                        let bank = format!("board.ch32v003.gpio{}.", port.to_ascii_lowercase());
+                        if let Some(leaf) = path.strip_prefix(&bank) {
+                            if (leaf == format!("pin{bit}") || leaf == format!("pin{bit}.resolved") || leaf == format!("pin{bit}.level")) && descriptor.width == 1 {
+                                let level = registry.value(descriptor.id).and_then(|v| v.bit(0)).unwrap_or(Logic::Z);
+                                self.pads.insert(descriptor.id, (name.to_owned(), GpioStats::new(level)));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(writer) = &mut self.writer {
+                writer.begin(registry)?;
+            }
             self.started = true;
         }
         Ok(())
     }
     fn change(&mut self, change: &SignalChange) -> Result<(), TraceError> {
-        self.writer.change(change)
+        if let Some((_, stats)) = self.pads.get_mut(&change.signal) {
+            if let Some(level) = change.value.bit(0) {
+                stats.change(change.at.ticks(), level);
+            }
+        }
+        if let Some(writer) = &mut self.writer {
+            writer.change(change)?;
+        }
+        Ok(())
     }
     fn finish(&mut self) -> Result<(), TraceError> {
-        self.writer.finish()
+        if let Some(writer) = &mut self.writer {
+            writer.finish()?;
+        }
+        Ok(())
     }
 }
 
@@ -55,7 +162,7 @@ fn package_pad(physical: u8) -> Option<&'static [(char, u8, &'static str)]> {
 
 struct Session {
     machine: RiscVMachine,
-    trace: Option<LiveTrace>,
+    trace: LiveTrace,
     breakpoints: BTreeSet<u64>,
     reason: String,
     instructions: u64,
@@ -83,6 +190,7 @@ impl Session {
         json!({
             "protocol": 1, "target": "ch32v003", "cpu": self.machine.debug_snapshot(),
             "reason": self.reason, "instructions": self.instructions, "ticks": self.ticks,
+            "gpio_stats": self.trace.pads.values().map(|(name, stats)| (name.clone(), stats.snapshot(self.ticks))).collect::<serde_json::Map<String, Value>>(),
             "exit_code": self.exit, "pins": pins, "uart_hex": hex::encode(uart_tail),
             "uart_total": self.uart.len(), "breakpoints": self.breakpoints
         })
@@ -94,7 +202,7 @@ impl Session {
                 instructions: Some(count),
                 deadline: None,
             },
-            self.trace.as_mut().map(|sink| sink as &mut dyn TraceSink),
+            Some(&mut self.trace),
         )?;
         self.instructions = self.instructions.saturating_add(result.stats.instructions);
         self.ticks = result.stats.time.ticks();
@@ -129,12 +237,10 @@ impl Session {
     }
 
     fn flush_external_changes(&mut self) -> Result<(), TraceError> {
-        if let Some(trace) = &mut self.trace {
-            for change in self.machine.signal_hub().drain_changes() {
-                trace.change(&change)?;
-            }
-            trace.finish()?;
+        for change in self.machine.signal_hub().drain_changes() {
+            self.trace.change(&change)?;
         }
+        self.trace.finish()?;
         Ok(())
     }
 
@@ -278,23 +384,15 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
             }
         }
     }
-    let mut trace = args
-        .vcd
-        .as_ref()
-        .map(|path| {
-            File::create(path).map(|file| LiveTrace {
-                writer: VcdWriter::new(file, Timescale::Nanosecond),
-                started: false,
-            })
-        })
-        .transpose()?;
-    if let Some(sink) = &mut trace {
-        let hub = machine.signal_hub();
-        hub.with_registry(|registry| sink.begin(registry))?;
-        // The initial dump already includes all construction-time values.
-        let _ = hub.drain_changes();
-        sink.finish()?;
-    }
+    let mut trace = LiveTrace {
+        writer: args.vcd.as_ref().map(File::create).transpose()?.map(|file| VcdWriter::new(file, Timescale::Nanosecond)),
+        started: false,
+        pads: std::collections::BTreeMap::new(),
+    };
+    let hub = machine.signal_hub();
+    hub.with_registry(|registry| trace.begin(registry))?;
+    let _ = hub.drain_changes();
+    trace.finish()?;
     let mut session = Session {
         machine,
         trace,
@@ -325,4 +423,25 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod gpio_stats_tests {
+    use super::*;
+
+    #[test]
+    fn measures_complete_period_and_unknown_time() {
+        let mut s = GpioStats::new(Logic::Z);
+        s.change(2, Logic::Zero);
+        s.change(10, Logic::One);
+        s.change(15, Logic::Zero);
+        s.change(30, Logic::One);
+        let v = s.snapshot(35);
+        assert_eq!(v["period_ticks"], 20);
+        assert_eq!(v["pulse_ticks"], 5);
+        assert_eq!(v["high_ticks"], 10);
+        assert_eq!(v["low_ticks"], 23);
+        assert_eq!(v["z_ticks"], 2);
+        assert_eq!(v["edges"], 3);
+    }
 }
