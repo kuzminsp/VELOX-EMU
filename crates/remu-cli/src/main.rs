@@ -42,6 +42,7 @@ use debug_command::{gdb, script};
 mod firmware_command;
 use firmware_command::firmware;
 mod native_firmware;
+mod velox_session;
 mod run_command;
 use run_command::{
     inspect, list_targets, parse_address, parse_signal_stop, parse_stimulus, run, run_loaded,
@@ -89,6 +90,8 @@ enum Command {
     Board(BoardArgs),
     /// Serves one GDB remote-debugging session for a direct ELF.
     Gdb(GdbArgs),
+    /// VELOX persistent CH32V003 JSON-lines laboratory session on stdin/stdout.
+    VeloxSession(velox_session::SessionArgs),
 }
 
 #[derive(Debug, Args)]
@@ -538,6 +541,7 @@ fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Script(arguments) => script(&arguments)?,
         Command::Board(arguments) => board(&arguments)?,
         Command::Gdb(arguments) => gdb(&arguments)?,
+        Command::VeloxSession(arguments) => velox_session::serve(&arguments)?,
     }
     Ok(())
 }

@@ -1,6 +1,41 @@
 use super::*;
 
 impl RiscVMachine {
+
+    /// Drive only one native WCH port pad, not the compiler test facade.
+    pub fn velox_drive_gpio(&self, port: char, pin: u8, value: Logic) -> Result<(), String> {
+        let gpio = self.velox_gpio(port, pin)?;
+        gpio.set_input(pin, value, self.now).map_err(|error| error.to_string())
+    }
+
+    /// Read the resolved level on one native WCH GPIO pad.
+    pub fn velox_gpio_level(&self, port: char, pin: u8) -> Result<Logic, String> {
+        self.velox_gpio(port, pin)?.resolved(pin).map_err(|error| error.to_string())
+    }
+
+    fn velox_gpio(&self, port: char, pin: u8) -> Result<&GpioHandle, String> {
+        if self.target != TargetId::Ch32v003 || pin > 7 {
+            return Err("unsupported CH32V003 GPIO pad".to_owned());
+        }
+        let index = match port {
+            'A' => 0,
+            'C' => 1,
+            'D' => 2,
+            _ => return Err("unsupported GPIO port".to_owned()),
+        };
+        self.chip_gpio.get(index).ok_or_else(|| "GPIO bank missing".to_owned())
+    }
+
+    /// Read a native aligned 32-bit peripheral register. Reads may have side effects.
+    pub fn velox_read_word(&mut self, address: u64) -> Result<u32, String> {
+        if address & 3 != 0 {
+            return Err("unaligned word address".to_owned());
+        }
+        self.bus.read(address, remu_core::AccessWidth::Word, AccessKind::Read, self.now)
+            .map(|value| value as u32)
+            .map_err(|error| error.to_string())
+    }
+
     pub(super) fn pio_runtime_access(&self, address: u64) -> bool {
         self.target == TargetId::Rp2350
             && ((0xd000_0000..0xd000_1000).contains(&address)

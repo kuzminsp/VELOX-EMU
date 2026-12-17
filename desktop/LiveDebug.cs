@@ -1,0 +1,566 @@
+// VELOX-EMU 0.3 persistent debug window.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace VeloxEmu
+{
+    sealed class LiveSession : IDisposable
+    {
+        readonly Process process;
+        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+        readonly StringBuilder errors = new StringBuilder();
+        public readonly string DirectoryPath, TracePath;
+        public Dictionary<string, object> State { get; private set; }
+        public static Dictionary<string, object> Request(string op, params object[] pairs)
+        {
+            var d = new Dictionary<string, object> { { "op", op } };
+            for (int i = 0; i < pairs.Length; i += 2) d.Add((string)pairs[i], pairs[i + 1]);
+            return d;
+        }
+        public LiveSession(string image, string root)
+        {
+            image = Path.GetFullPath(image);
+            if (!File.Exists(image)) throw new FileNotFoundException("Прошивка не найдена", image);
+            DirectoryPath = Path.Combine(root, "live-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6));
+            Directory.CreateDirectory(DirectoryPath);
+            TracePath = Path.Combine(DirectoryPath, "live.vcd");
+            var start = new ProcessStartInfo(Runner.Exe, "velox-session --image " + Runner.Quote(image) + " --vcd " + Runner.Quote(TracePath));
+            start.WorkingDirectory = Runner.Home; start.UseShellExecute = false; start.CreateNoWindow = true;
+            start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
+            start.StandardOutputEncoding = Encoding.UTF8; start.StandardErrorEncoding = Encoding.UTF8;
+            process = new Process { StartInfo = start };
+            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+                if (e.Data != null) lock (errors) { if (errors.Length < 16000) errors.AppendLine(e.Data); }
+            };
+            try
+            {
+                process.Start();
+                process.BeginErrorReadLine();
+                ReadResponse();
+                if (U64(State, "protocol") != 1) throw new InvalidDataException("Нужен remu.exe из пакета VELOX-EMU 0.3.");
+            }
+            catch { Dispose(); throw; }
+        }
+        Dictionary<string, object> ReadResponse()
+        {
+            var pending = process.StandardOutput.ReadLineAsync();
+            if (!pending.Wait(30000)) throw new TimeoutException("Ядро не ответило за 30 секунд.");
+            if (string.IsNullOrEmpty(pending.Result))
+            {
+                lock (errors) throw new IOException("Ядро завершилось. " + errors.ToString());
+            }
+            var response = (Dictionary<string, object>)json.DeserializeObject(pending.Result);
+            object state;
+            if (response.TryGetValue("state", out state)) State = (Dictionary<string, object>)state;
+            if (!Convert.ToBoolean(response["ok"])) throw new InvalidOperationException(Convert.ToString(response["error"]));
+            return response;
+        }
+        public object Send(Dictionary<string, object> request)
+        {
+            process.StandardInput.WriteLine(json.Serialize(request));
+            process.StandardInput.Flush();
+            var response = ReadResponse();
+            object data;
+            response.TryGetValue("data", out data);
+            return data;
+        }
+        public byte[] Memory(ulong address, int length)
+        {
+            return Unhex((string)Send(Request("read", "address", address, "length", length)));
+        }
+        public static byte[] Unhex(string hex)
+        {
+            if (hex.Length % 2 != 0) throw new FormatException("HEX должен содержать целое число байтов.");
+            byte[] b = new byte[hex.Length / 2];
+            for (int i = 0; i < b.Length; i++) b[i] = byte.Parse(hex.Substring(i * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            return b;
+        }
+        public static ulong U64(Dictionary<string, object> d, string name) { return Convert.ToUInt64(d[name], CultureInfo.InvariantCulture); }
+        public static string Str(Dictionary<string, object> d, string name) { return Convert.ToString(d[name], CultureInfo.InvariantCulture); }
+        public Dictionary<string, object> Cpu { get { return (Dictionary<string, object>)State["cpu"]; } }
+        public ulong PC { get { return U64(Cpu, "pc"); } }
+        public string Reason { get { return Str(State, "reason"); } }
+        public bool Terminal { get { return State["exit_code"] != null || Reason == "Halted" || Reason.StartsWith("Fault", StringComparison.Ordinal); } }
+        public void Dispose()
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    try { process.StandardInput.WriteLine("{\"op\":\"quit\"}"); process.StandardInput.Flush(); } catch (IOException) { }
+                    if (!process.WaitForExit(1500)) { process.Kill(); process.WaitForExit(); }
+                }
+            }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) { }
+            finally { process.Dispose(); }
+        }
+    }
+
+    // Small disassembler for common RV32E/C opcodes. Unknown/reserved encodings remain explicit raw data.
+    static class RvDecode
+    {
+        static string R(uint n) { return "x" + n; }
+        static int S(uint n, int bits) { return ((int)(n << (32 - bits))) >> (32 - bits); }
+        static string Target(ulong pc, int offset) { return "0x" + unchecked((uint)((long)pc + offset)).ToString("X8"); }
+        public static int Size(byte[] b, int i) { return i + 1 < b.Length && (b[i] & 3) == 3 ? 4 : 2; }
+        public static string Decode(byte[] b, int i, ulong pc)
+        {
+            if (i + 1 >= b.Length) return ".byte";
+            uint h = (uint)(b[i] | b[i + 1] << 8);
+            if ((h & 3) != 3) return Compressed(h, pc);
+            if (i + 3 >= b.Length) return ".word (обрыв)";
+            uint w = h | ((uint)b[i + 2] << 16) | ((uint)b[i + 3] << 24);
+            uint op = w & 127, rd = (w >> 7) & 31, f = (w >> 12) & 7, rs1 = (w >> 15) & 31, rs2 = (w >> 20) & 31, f7 = w >> 25;
+            int imm = S(w >> 20, 12); string d = R(rd), a = R(rs1), c = R(rs2), comma = ", ";
+            if (op == 0x37 || op == 0x17) return (op == 0x37 ? "lui " : "auipc ") + d + ", 0x" + (w >> 12).ToString("X");
+            if (op == 0x6f)
+            {
+                int j = S(((w >> 31) << 20) | (((w >> 12) & 255) << 12) | (((w >> 20) & 1) << 11) | (((w >> 21) & 1023) << 1), 21);
+                return "jal " + d + comma + Target(pc, j);
+            }
+            if (op == 0x67 && f == 0) return "jalr " + d + comma + imm + "(" + a + ")";
+            if (op == 0x63)
+            {
+                string[] ops = { "beq", "bne", "", "", "blt", "bge", "bltu", "bgeu" };
+                int branch = S(((w >> 31) << 12) | (((w >> 7) & 1) << 11) | (((w >> 25) & 63) << 5) | (((w >> 8) & 15) << 1), 13);
+                if (ops[f] != "") return ops[f] + " " + a + comma + c + comma + Target(pc, branch);
+            }
+            if (op == 3)
+            {
+                string[] ops = { "lb", "lh", "lw", "", "lbu", "lhu", "", "" };
+                if (ops[f] != "") return ops[f] + " " + d + comma + imm + "(" + a + ")";
+            }
+            if (op == 0x23 && f < 3)
+            {
+                string[] ops = { "sb", "sh", "sw" };
+                return ops[f] + " " + c + comma + S(((w >> 25) << 5) | rd, 12) + "(" + a + ")";
+            }
+            if (op == 0x13)
+            {
+                string[] ops = { "addi", "slli", "slti", "sltiu", "xori", "srli", "ori", "andi" };
+                if (f == 1 && f7 != 0 || f == 5 && f7 != 0 && f7 != 0x20) return ".word 0x" + w.ToString("X8");
+                return (f == 5 && f7 == 0x20 ? "srai" : ops[f]) + " " + d + comma + a + comma + ((f == 1 || f == 5) ? (int)rs2 : imm);
+            }
+            if (op == 0x33 && (f7 == 0 || (f7 == 0x20 && (f == 0 || f == 5))))
+            {
+                string[] ops = { "add", "sll", "slt", "sltu", "xor", "srl", "or", "and" };
+                return (f7 == 0x20 ? (f == 0 ? "sub" : "sra") : ops[f]) + " " + d + comma + a + comma + c;
+            }
+            if (op == 0x0f) return f == 1 ? "fence.i" : "fence";
+            if (op == 0x73)
+            {
+                if (w == 0x73) return "ecall";
+                if (w == 0x00100073) return "ebreak";
+                if (w == 0x30200073) return "mret";
+                if (w == 0x10500073) return "wfi";
+                string[] ops = { "", "csrrw", "csrrs", "csrrc", "", "csrrwi", "csrrsi", "csrrci" };
+                if (ops[f] != "") return ops[f] + " " + d + ", 0x" + (w >> 20).ToString("X3") + comma + (f >= 5 ? rs1.ToString() : a);
+            }
+            return ".word 0x" + w.ToString("X8");
+        }
+        static string Compressed(uint h, ulong pc)
+        {
+            uint q = h & 3, f = (h >> 13) & 7, rd = (h >> 7) & 31, rs = (h >> 2) & 31, rp = 8 + ((h >> 7) & 7), dp = 8 + ((h >> 2) & 7);
+            int ci = S(((h >> 12) & 1) << 5 | ((h >> 2) & 31), 6);
+            if (q == 0)
+            {
+                uint offset = ((h >> 10) & 7) << 3 | ((h >> 6) & 1) << 2 | ((h >> 5) & 1) << 6;
+                if (f == 2) return "c.lw " + R(dp) + ", " + offset + "(" + R(rp) + ")";
+                if (f == 6) return "c.sw " + R(dp) + ", " + offset + "(" + R(rp) + ")";
+                uint sp = ((h >> 7) & 15) << 6 | ((h >> 11) & 3) << 4 | ((h >> 5) & 1) << 3 | ((h >> 6) & 1) << 2;
+                if (f == 0 && sp != 0) return "c.addi4spn " + R(dp) + ", " + sp;
+            }
+            if (q == 1)
+            {
+                if (h == 1) return "c.nop";
+                if (f == 0) return "c.addi " + R(rd) + ", " + ci;
+                if (f == 2) return "c.li " + R(rd) + ", " + ci;
+                if (f == 3)
+                {
+                    if (rd == 2) return "c.addi16sp " + S(((h >> 12) & 1) << 9 | ((h >> 6) & 1) << 4 | ((h >> 5) & 1) << 6 | ((h >> 3) & 3) << 7 | ((h >> 2) & 1) << 5, 10);
+                    return "c.lui " + R(rd) + ", " + ci;
+                }
+                if (f == 1 || f == 5)
+                {
+                    int j = S(((h >> 12) & 1) << 11 | ((h >> 11) & 1) << 4 | ((h >> 9) & 3) << 8 | ((h >> 8) & 1) << 10 | ((h >> 7) & 1) << 6 | ((h >> 6) & 1) << 7 | ((h >> 3) & 7) << 1 | ((h >> 2) & 1) << 5, 12);
+                    return (f == 1 ? "c.jal " : "c.j ") + Target(pc, j);
+                }
+                if (f == 6 || f == 7)
+                {
+                    int j = S(((h >> 12) & 1) << 8 | ((h >> 10) & 3) << 3 | ((h >> 5) & 3) << 6 | ((h >> 3) & 3) << 1 | ((h >> 2) & 1) << 5, 9);
+                    return (f == 6 ? "c.beqz " : "c.bnez ") + R(rp) + ", " + Target(pc, j);
+                }
+                if (f == 4)
+                {
+                    uint sub = (h >> 10) & 3;
+                    if (sub < 3) return new[] { "c.srli ", "c.srai ", "c.andi " }[sub] + R(rp) + ", " + (sub == 2 ? ci : (int)((h >> 2) & 31));
+                    if ((h & 0x1000) == 0) return new[] { "c.sub ", "c.xor ", "c.or ", "c.and " }[(h >> 5) & 3] + R(rp) + ", " + R(dp);
+                }
+            }
+            if (q == 2)
+            {
+                if (f == 0) return "c.slli " + R(rd) + ", " + ((h >> 2) & 31);
+                if (f == 2) return "c.lwsp " + R(rd) + ", " + (((h >> 12) & 1) << 5 | ((h >> 4) & 7) << 2 | ((h >> 2) & 3) << 6) + "(x2)";
+                if (f == 6) return "c.swsp " + R(rs) + ", " + (((h >> 9) & 15) << 2 | ((h >> 7) & 3) << 6) + "(x2)";
+                if (f == 4)
+                {
+                    if (h == 0x9002) return "c.ebreak";
+                    if (rs == 0) return ((h & 0x1000) != 0 ? "c.jalr " : "c.jr ") + R(rd);
+                    return ((h & 0x1000) != 0 ? "c.add " : "c.mv ") + R(rd) + ", " + R(rs);
+                }
+            }
+            return ".hword 0x" + h.ToString("X4");
+        }
+    }
+
+    sealed class PeripheralGroup
+    {
+        public string Name;
+        public ulong Base;
+        public string[] Registers;
+        public int[] Offsets;
+        public PeripheralGroup(string name, ulong address, string[] registers, int[] offsets)
+        { Name = name; Base = address; Registers = registers; Offsets = offsets; }
+        public override string ToString() { return Name; }
+    }
+
+    sealed class ChipDiagram : Control
+    {
+        public static readonly int[] Pins = { 1, 3, 5, 6, 7, 8 };
+        public static readonly string[][] Pads = {
+            new[] {"PA1","PD6"}, new[] {"PA2"}, new[] {"PC1"},
+            new[] {"PC2"}, new[] {"PC4"}, new[] {"PD1","PD4","PD5"}
+        };
+        public Dictionary<string, object> Levels;
+        public readonly Dictionary<int, string> Driven = new Dictionary<int, string>();
+        public ChipDiagram() { DoubleBuffered = true; ResizeRedraw = true; BackColor = Color.FromArgb(18, 29, 43); Dock = DockStyle.Fill; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float w = Width, h = Height, bodyW = Math.Min(w * .30f, 210), bodyH = Math.Min(h * .79f, 290);
+            if (bodyW < 30 || bodyH < 70) return;
+            float left = (w - bodyW) / 2, top = (h - bodyH) / 2, right = left + bodyW;
+            using (var body = new SolidBrush(Color.FromArgb(47, 62, 78)))
+            using (var text = new SolidBrush(Color.FromArgb(220, 234, 246)))
+            using (var edge = new Pen(Color.FromArgb(114, 139, 163), 2))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var chipfont = new Font("Segoe UI", 13, FontStyle.Bold))
+            using (var pinFont = new Font("Consolas", 9))
+            {
+                g.FillRectangle(body, left, top, bodyW, bodyH); g.DrawRectangle(edge, left, top, bodyW, bodyH);
+                g.FillEllipse(text, left + 10, top + 10, 8, 8);
+                g.DrawString("CH32V003\nJ4M6\nSOP-8", chipfont, text, new RectangleF(left, top, bodyW, bodyH), sf);
+                for (int id = 1; id <= 8; id++)
+                {
+                    bool isLeft = id <= 4; int row = isLeft ? id - 1 : 8 - id;
+                    float y = top + (row + .5f) * bodyH / 4;
+                    int ix = Array.IndexOf(Pins, id);
+                    string name = id == 2 ? "VSS" : id == 4 ? "VDD" : string.Join("/", Pads[ix]);
+                    string value = id == 2 || id == 4 ? "питание (условно)" : "—";
+                    Color color = Color.FromArgb(188, 202, 214);
+                    if (ix >= 0 && Levels != null)
+                    {
+                        var vals = Pads[ix].Select(p => Levels.ContainsKey(p) ? Convert.ToString(Levels[p]) : "?").ToArray();
+                        value = string.Join("/", vals.Select(x => x.ToUpperInvariant()));
+                        if (vals.All(x => x == "1")) color = Color.FromArgb(107, 231, 157);
+                        else if (vals.All(x => x == "0")) color = Color.FromArgb(96, 175, 255);
+                        else color = Color.FromArgb(247, 183, 89);
+                    }
+                    using (var pinPen = new Pen(color, 6))
+                    using (var levelBrush = new SolidBrush(color))
+                    using (var fmt = new StringFormat { Alignment = isLeft ? StringAlignment.Far : StringAlignment.Near, LineAlignment = StringAlignment.Center })
+                    {
+                        float x = isLeft ? left : right;
+                        g.DrawLine(pinPen, x, y, x + (isLeft ? -22 : 22), y);
+                        string drive = Driven.ContainsKey(id) ? " · вход " + Driven[id].ToUpperInvariant() : "";
+                        var rect = isLeft ? new RectangleF(3, y - 24, left - 30, 48) : new RectangleF(right + 30, y - 24, w - right - 34, 48);
+                        g.DrawString(id + " " + name + "\n" + value + drive, pinFont, levelBrush, rect, fmt);
+                    }
+                }
+            }
+        }
+    }
+
+    sealed class LiveWindow : Form
+    {
+        readonly TextBox path = new TextBox(), bpAddress = new TextBox(), memoryAddress = new TextBox(), writeHex = new TextBox();
+        readonly NumericUpDown budget = new NumericUpDown(), memLength = new NumericUpDown(), adcValue = new NumericUpDown();
+        readonly ComboBox pin = new ComboBox(), logic = new ComboBox(), adcChannel = new ComboBox(), periph = new ComboBox();
+        readonly Label status = new Label(), note = new Label();
+        readonly Button load, step, play, pause, closeSession, addBp, removeBp, readMemory, writeMemory, readPeriph, drivePin, setAdc, refreshTrace, output;
+        readonly DataGridView regs = Grid("Регистр", "HEX", "DEC"), code = Grid("Адрес", "Код", "Инструкция", "BP"), mmio = Grid("Регистр", "Адрес", "Значение");
+        readonly RichTextBox memory = new RichTextBox(), uart = new RichTextBox();
+        readonly ChipDiagram diagram = new ChipDiagram();
+        readonly Waveform waveform = new Waveform();
+        readonly CheckedListBox signals = new CheckedListBox();
+        readonly Queue<Dictionary<string, object>> inputs = new Queue<Dictionary<string, object>>();
+        readonly Dictionary<string, ulong> prior = new Dictionary<string, ulong>();
+        readonly TabControl tabs = new TabControl();
+        LiveSession session;
+        bool busy, running, pauseRequested;
+        public LiveWindow(string initial)
+        {
+            Text = "VELOX-EMU 0.3 | Живая отладка CH32V003J4M6";
+            Width = 1230; Height = 825; MinimumSize = new Size(900, 690); StartPosition = FormStartPosition.CenterParent;
+            Font = new Font("Segoe UI", 10F); BackColor = Color.FromArgb(242, 245, 248);
+            var root = new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(10), ColumnCount=1, RowCount=4 };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            Controls.Add(root);
+            var first = new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=3 };
+            first.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 95)); first.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); first.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));
+            first.Controls.Add(L("Прошивка"),0,0); path.Text=initial; path.Dock=DockStyle.Fill; first.Controls.Add(path,1,0);
+            var browse = B("Открыть…", 100); first.Controls.Add(browse,2,0); root.Controls.Add(first,0,0);
+            browse.Click += delegate { using(var d=new OpenFileDialog{Filter="Прошивка|*.bin;*.hex;*.elf",CheckFileExists=true}) if(d.ShowDialog(this)==DialogResult.OK) path.Text=d.FileName; };
+            var bar=Flow(); root.Controls.Add(bar,0,1);
+            load=B("Загрузить / сброс",155); step=B("Шаг",75); play=B("Продолжить",120); pause=B("Пауза",80); closeSession=B("Закрыть сессию",140);
+            budget.Minimum=1; budget.Maximum=10000000; budget.Value=100000; budget.Width=110; budget.ThousandsSeparator=true;
+            output=B("Файлы",80); bar.Controls.AddRange(new Control[]{load,step,play,pause,closeSession,L("Лимит:"),budget,output});
+            status.Dock=DockStyle.Fill; status.BackColor=Color.White; status.Padding=new Padding(8); status.Text="Загрузите прошивку. ПК не изменяется до начала исполнения.";
+            root.Controls.Add(status,0,2);
+            tabs.Dock=DockStyle.Fill; root.Controls.Add(tabs,0,3);
+            TabPage cpuTab=new TabPage("CPU / Код"), memoryTab=new TabPage("Память"), peripheralTab=new TabPage("Периферия"), chipTab=new TabPage("SOP-8 / ADC"), waveTab=new TabPage("Live VCD"), uartTab=new TabPage("UART");
+            tabs.TabPages.AddRange(new[]{cpuTab,memoryTab,peripheralTab,chipTab,waveTab,uartTab});
+            var cpuLayout=Layout(2); cpuTab.Controls.Add(cpuLayout);
+            var bpBar=Flow(); cpuLayout.Controls.Add(bpBar,0,0);
+            bpAddress.Width=125; bpAddress.Text="0x00000000"; addBp=B("+ Точка",90); removeBp=B("− Точка",90);
+            bpBar.Controls.AddRange(new Control[]{L("Адрес BP:"),bpAddress,addBp,removeBp,L("Двойной щелчок на инструкции переключает BP")});
+            var cpuSplit=new SplitContainer{Dock=DockStyle.Fill, Size=new Size(1000,500), SplitterDistance=360,Panel1MinSize=220,Panel2MinSize=350};
+            cpuLayout.Controls.Add(cpuSplit,0,1); cpuSplit.Panel1.Controls.Add(regs); cpuSplit.Panel2.Controls.Add(code);
+            code.Columns[2].FillWeight=230; code.Columns[3].FillWeight=35;
+            code.CellDoubleClick += async delegate(object sender,DataGridViewCellEventArgs e) {
+                if(e.RowIndex<0 || session==null || busy) return;
+                string address=Convert.ToString(code.Rows[e.RowIndex].Cells[0].Value);
+                try { ulong a=Address(address); bool set=!Breaks().Contains(a); await Action(LiveSession.Request("break","address",a,"enabled",set),true); } catch(Exception ex) { Error(ex); }
+            };
+
+            var memLayout=Layout(3); memoryTab.Controls.Add(memLayout);
+            var memBar=Flow(); memLayout.Controls.Add(memBar,0,0);
+            memoryAddress.Text="0x20000000"; memoryAddress.Width=130; memLength.Minimum=1; memLength.Maximum=16384; memLength.Value=256; memLength.Width=85;
+            var flash=B("Flash",70); var ram=B("SRAM",70); readMemory=B("Читать",80);
+            memBar.Controls.AddRange(new Control[]{flash,ram,L("Адрес:"),memoryAddress,L("Байт:"),memLength,readMemory});
+            flash.Click+=delegate{memoryAddress.Text="0x00000000";memLength.Value=16384;}; ram.Click+=delegate{memoryAddress.Text="0x20000000";memLength.Value=2048;};
+            var writeBar=Flow(); memLayout.Controls.Add(writeBar,0,1); writeHex.Width=260; writeMemory=B("Записать SRAM",140);
+            writeBar.Controls.AddRange(new Control[]{L("HEX по адресу выше:"),writeHex,writeMemory,L("Например: 01 AA 55 FF")});
+            SetupText(memory); memLayout.Controls.Add(memory,0,2);
+
+            var pLayout=Layout(2); peripheralTab.Controls.Add(pLayout);
+            var pBar=Flow(); pLayout.Controls.Add(pBar,0,0);
+            periph.DropDownStyle=ComboBoxStyle.DropDownList; periph.Width=145; periph.Items.AddRange(Peripherals()); periph.SelectedIndex=0;
+            readPeriph=B("Считать регистры",155);
+            pBar.Controls.AddRange(new Control[]{periph,readPeriph,L("Явное чтение MMIO: отдельные регистры могут иметь побочные эффекты.")});
+            pLayout.Controls.Add(mmio,0,1);
+
+            var chipLayout=Layout(3); chipTab.Controls.Add(chipLayout);
+            var pinbar=Flow(); chipLayout.Controls.Add(pinbar,0,0); pin.DropDownStyle=ComboBoxStyle.DropDownList; pin.Width=165;
+            for(int i=0;i<ChipDiagram.Pins.Length;i++) pin.Items.Add(ChipDiagram.Pins[i]+" — "+string.Join("/",ChipDiagram.Pads[i]));
+            pin.SelectedIndex=2; logic.DropDownStyle=ComboBoxStyle.DropDownList; logic.Items.AddRange(new object[]{"0","1","Z","X"}); logic.Width=65; logic.SelectedIndex=1;
+            drivePin=B("Подать уровень",140);
+            pinbar.Controls.AddRange(new Control[]{L("Физический вывод:"),pin,L("Внешний драйвер:"),logic,drivePin,L("Z = отключить; X = неизвестно")});
+            var adcbar=Flow(); chipLayout.Controls.Add(adcbar,0,1); adcChannel.DropDownStyle=ComboBoxStyle.DropDownList; adcChannel.Width=150;
+            adcChannel.Items.AddRange(new object[]{"0 PA2 / pin 3","1 PA1 / pin 1","2 PC4 / pin 7","5 PD5 / pin 8","6 PD6 / pin 1","7 PD4 / pin 8"});
+            adcChannel.SelectedIndex=0; adcValue.Minimum=0;adcValue.Maximum=1023;adcValue.Value=512;adcValue.Width=80;
+            setAdc=B("Задать ADC",120); adcbar.Controls.AddRange(new Control[]{L("Канал ADC:"),adcChannel,L("Код 0–1023:"),adcValue,setAdc,L("Ввод кода, не электрическое напряжение")});
+            chipLayout.Controls.Add(diagram,0,2);
+            var wLayout=Layout(2); waveTab.Controls.Add(wLayout); var wBar=Flow(); wLayout.Controls.Add(wBar,0,0);
+            refreshTrace=B("Обновить VCD",140); wBar.Controls.Add(refreshTrace); note.AutoSize=true;wBar.Controls.Add(note);
+            var wSplit=new SplitContainer{Dock=DockStyle.Fill,Size=new Size(1000,450),SplitterDistance=310,Panel1MinSize=180,Panel2MinSize=300};
+            wLayout.Controls.Add(wSplit,0,1); signals.Dock=DockStyle.Fill;signals.CheckOnClick=true;signals.HorizontalScrollbar=true;wSplit.Panel1.Controls.Add(signals);wSplit.Panel2.Controls.Add(waveform);
+            signals.ItemCheck+=delegate(object sender,ItemCheckEventArgs e){if(e.NewValue==CheckState.Checked&&e.CurrentValue!=CheckState.Checked&&signals.CheckedItems.Count>=6)e.NewValue=CheckState.Unchecked;if(IsHandleCreated)BeginInvoke((MethodInvoker)UpdateWave);};
+            SetupText(uart);uartTab.Controls.Add(uart);
+
+            load.Click+=async delegate{await LoadFirmware();};
+            step.Click+=async delegate{await Action(LiveSession.Request("step"),true);};
+            play.Click+=async delegate{await Continue();};
+            pause.Click+=delegate{pauseRequested=true;};
+            closeSession.Click+=delegate{EndSession();};
+            addBp.Click+=async delegate{try{await Action(LiveSession.Request("break","address",Address(bpAddress.Text),"enabled",true),true);}catch(Exception ex){Error(ex);}};
+            removeBp.Click+=async delegate{try{await Action(LiveSession.Request("break","address",Address(bpAddress.Text),"enabled",false),true);}catch(Exception ex){Error(ex);}};
+            readMemory.Click+=async delegate{await ReadMemory();};
+            writeMemory.Click+=async delegate{await WriteMemory();};
+            readPeriph.Click+=async delegate{await ReadPeripheral();};
+            drivePin.Click+=async delegate{int p=ChipDiagram.Pins[pin.SelectedIndex];string v=logic.Text.ToLowerInvariant();await QueueInput(LiveSession.Request("pin","pin",p,"value",v));};
+            setAdc.Click+=async delegate{int c=int.Parse(adcChannel.Text.Substring(0,1));await QueueInput(LiveSession.Request("adc","channel",c,"value",(int)adcValue.Value));};
+            refreshTrace.Click+=delegate{try{Trace();}catch(Exception ex){Error(ex);}};
+            output.Click+=delegate{if(session!=null) Process.Start(new ProcessStartInfo("explorer.exe",Runner.Quote(session.DirectoryPath)){UseShellExecute=false});};
+            FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy){pauseRequested=true;e.Cancel=true;status.Text="Ожидаю завершения текущего запроса; затем закройте окно.";}else EndSession();};
+            ControlsState();
+        }
+
+        static DataGridView Grid(params string[] names)
+        {
+            var g=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,BackgroundColor=Color.White,BorderStyle=BorderStyle.None,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,Font=new Font("Consolas",10F),SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false};
+            for(int i=0;i<names.Length;i++)g.Columns.Add("c"+i,names[i]);return g;
+        }
+        static Button B(string text,int width){return new Button{Text=text,Width=width,Height=30,FlatStyle=FlatStyle.Standard,Margin=new Padding(3,3,3,3)};}
+        static Label L(string text){return new Label{Text=text,AutoSize=true,Margin=new Padding(5,8,5,0)};}
+        static FlowLayoutPanel Flow(){return new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};}
+        static TableLayoutPanel Layout(int rows){var l=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=rows,ColumnCount=1};for(int i=0;i<rows-1;i++)l.RowStyles.Add(new RowStyle(SizeType.Absolute,43));l.RowStyles.Add(new RowStyle(SizeType.Percent,100));return l;}
+        static void SetupText(RichTextBox t){t.Dock=DockStyle.Fill;t.ReadOnly=true;t.WordWrap=false;t.Font=new Font("Consolas",10);t.BackColor=Color.White;}
+        internal static ulong Address(string text){text=text.Trim();if(text.StartsWith("0x",StringComparison.OrdinalIgnoreCase))text=text.Substring(2);return ulong.Parse(text,NumberStyles.HexNumber,CultureInfo.InvariantCulture);}
+        void ControlsState()
+        {
+            bool ready=session!=null, idle=ready&&!busy, active=idle&&!session.Terminal;
+            load.Enabled=!busy;path.Enabled=!busy;step.Enabled=play.Enabled=active;pause.Enabled=running;
+            closeSession.Enabled=idle;addBp.Enabled=removeBp.Enabled=readMemory.Enabled=writeMemory.Enabled=readPeriph.Enabled=idle;
+            drivePin.Enabled=setAdc.Enabled=idle||running;refreshTrace.Enabled=idle;output.Enabled=ready;
+        }
+        void Error(Exception e){status.Text="Ошибка: "+e.Message;}
+        void EndSession(){if(session!=null){session.Dispose();session=null;}prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
+        async Task LoadFirmware()
+        {
+            if(busy)return;string image=path.Text.Trim();EndSession();busy=true;ControlsState();status.Text="Загрузка…";
+            try
+            {
+                session=await Task.Run(()=>new LiveSession(image,Runner.OutputRoot));
+                diagram.Driven.Clear();diagram.Levels=null;prior.Clear();regs.Rows.Clear();code.Rows.Clear();memory.Clear();mmio.Rows.Clear();
+                ShowState();await Disassembly();Trace();
+            }
+            catch(Exception ex){Error(ex);}
+            finally{busy=false;ControlsState();}
+        }
+        async Task Action(Dictionary<string,object> request,bool disassemble)
+        {
+            if(session==null||busy)return;busy=true;ControlsState();
+            try{await Task.Run(()=>session.Send(request));RecordInput(request);ShowState();if(disassemble)await Disassembly();}
+            catch(Exception ex){Error(ex);}
+            finally{busy=false;ControlsState();}
+        }
+        void RecordInput(Dictionary<string,object> r)
+        { if((string)r["op"]=="pin"){diagram.Driven[Convert.ToInt32(r["pin"])]=(string)r["value"];diagram.Invalidate();} }
+        async Task QueueInput(Dictionary<string,object> r)
+        {if(running){if(inputs.Count<128)inputs.Enqueue(r);else status.Text="Очередь входов заполнена.";}else await Action(r,false);}
+        async Task Continue()
+        {
+            if(session==null||busy||session.Terminal)return;busy=true;running=true;pauseRequested=false;ControlsState();
+            ulong remaining=(ulong)budget.Value;
+            try
+            {
+                while(remaining>0&&!pauseRequested&&!session.Terminal)
+                {
+                    while(inputs.Count>0){var r=inputs.Dequeue();await Task.Run(()=>session.Send(r));RecordInput(r);}
+                    ulong before=LiveSession.U64(session.State,"instructions"), chunk=Math.Min(remaining,1000);
+                    await Task.Run(()=>session.Send(LiveSession.Request("run","count",chunk)));
+                    ulong executed=LiveSession.U64(session.State,"instructions")-before;
+                    remaining-=Math.Min(remaining,executed);
+                    ShowState();
+                    if(session.Reason!="InstructionLimit"||executed==0)break;
+                    await Task.Delay(12);
+                }
+                while(inputs.Count>0){var r=inputs.Dequeue();await Task.Run(()=>session.Send(r));RecordInput(r);}
+                ShowState();await Disassembly();
+                if(pauseRequested)status.Text+="  |  Пауза";
+                else if(remaining==0)status.Text+="  |  Лимит достигнут";
+            }
+            catch(Exception ex){Error(ex);inputs.Clear();}
+            finally{running=false;busy=false;ControlsState();}
+        }
+        HashSet<ulong> Breaks(){return new HashSet<ulong>(((object[])session.State["breakpoints"]).Select(x=>Convert.ToUInt64(x)));}
+        void ShowState()
+        {
+            var s=session.State;var cpu=session.Cpu;
+            status.Text=string.Format("PC 0x{0:X8}  |  {1}  |  инструкций {2:N0}  |  тиков {3:N0}  |  выход {4}",session.PC,session.Reason,LiveSession.U64(s,"instructions"),LiveSession.U64(s,"ticks"),s["exit_code"]??"—");
+            var values=new List<Register>{new Register{Name="PC",Value=session.PC,Bits=32}};
+            foreach(var o in (object[])cpu["registers"]){var r=(Dictionary<string,object>)o;values.Add(new Register{Name=LiveSession.Str(r,"name"),Value=LiveSession.U64(r,"value"),Bits=Convert.ToInt32(r["bits"])});}
+            bool rebuild=regs.Rows.Count!=values.Count;if(rebuild)regs.Rows.Clear();
+            for(int i=0;i<values.Count;i++)
+            {
+                var r=values[i];if(rebuild)regs.Rows.Add(r.Name,r.Hex,r.Value);
+                else{regs.Rows[i].Cells[0].Value=r.Name;regs.Rows[i].Cells[1].Value=r.Hex;regs.Rows[i].Cells[2].Value=r.Value;}
+                ulong previous;regs.Rows[i].DefaultCellStyle.BackColor=prior.TryGetValue(r.Name,out previous)&&previous!=r.Value?Color.FromArgb(255,234,167):Color.White;prior[r.Name]=r.Value;
+            }
+            diagram.Levels=(Dictionary<string,object>)s["pins"];diagram.Invalidate();
+            byte[] bytes=LiveSession.Unhex(LiveSession.Str(s,"uart_hex"));uart.Text="UART: "+s["uart_total"]+" байт (последние 4096)\n\n"+Encoding.UTF8.GetString(bytes)+"\n\nHEX: "+BitConverter.ToString(bytes).Replace("-"," ");
+        }
+        async Task Disassembly()
+        {
+            ulong address=session.PC, end= address<0x4000?0x4000UL: address>=0x08000000&&address<0x08004000?0x08004000UL: address>=0x20000000&&address<0x20000800?0x20000800UL:address;
+            code.Rows.Clear();if(end<=address)return;
+            byte[] b=await Task.Run(()=>session.Memory(address,(int)Math.Min(64UL,end-address)));
+            var bp=Breaks();int rows=0;
+            for(int i=0;i+1<b.Length&&rows<20;rows++)
+            {
+                int size=RvDecode.Size(b,i);if(i+size>b.Length)break;
+                int idx=code.Rows.Add("0x"+(address+(ulong)i).ToString("X8"),BitConverter.ToString(b,i,size).Replace("-"," "),RvDecode.Decode(b,i,address+(ulong)i),bp.Contains(address+(ulong)i)?"●":"");
+                if(i==0)code.Rows[idx].DefaultCellStyle.BackColor=Color.FromArgb(205,232,254);i+=size;
+            }
+        }
+        async Task ReadMemory()
+        {
+            if(session==null||busy)return;busy=true;ControlsState();
+            try
+            {
+                ulong a=Address(memoryAddress.Text);int n=(int)memLength.Value;byte[] b=await Task.Run(()=>session.Memory(a,n));var sb=new StringBuilder();
+                for(int i=0;i<b.Length;i+=16)
+                {
+                    int m=Math.Min(16,b.Length-i);string hex=BitConverter.ToString(b,i,m).Replace("-"," ").PadRight(47);
+                    string ascii=new string(b.Skip(i).Take(m).Select(x=>x>=32&&x<127?(char)x:'.').ToArray());
+                    sb.AppendFormat("{0:X8}  {1}  |{2}|\n",a+(ulong)i,hex,ascii);
+                }
+                memory.Text=sb.ToString();
+            }
+            catch(Exception ex){Error(ex);}
+            finally{busy=false;ControlsState();}
+        }
+        async Task WriteMemory()
+        {
+            try{ulong a=Address(memoryAddress.Text);string hex=string.Concat(writeHex.Text.Where(c=>!char.IsWhiteSpace(c)));LiveSession.Unhex(hex);await Action(LiveSession.Request("write","address",a,"hex",hex),false);await ReadMemory();}
+            catch(Exception ex){Error(ex);}
+        }
+        async Task ReadPeripheral()
+        {
+            if(session==null||busy)return;busy=true;ControlsState();
+            try
+            {
+                var group=(PeripheralGroup)periph.SelectedItem;var addr=group.Offsets.Select(o=>group.Base+(ulong)o).ToArray();
+                var data=(object[])await Task.Run(()=>session.Send(LiveSession.Request("words","addresses",addr)));mmio.Rows.Clear();
+                for(int i=0;i<data.Length;i++)
+                {
+                    var row=(Dictionary<string,object>)data[i];object value;
+                    mmio.Rows.Add(group.Registers[i],"0x"+addr[i].ToString("X8"),row.TryGetValue("value",out value)?"0x"+Convert.ToUInt64(value).ToString("X8"):"Недоступно");
+                }
+            }
+            catch(Exception ex){Error(ex);}
+            finally{busy=false;ControlsState();}
+        }
+        void Trace()
+        {
+            if(session==null)return;var t=Vcd.Read(session.TracePath);if(!t.Truncated)t.End=Math.Max(t.End,LiveSession.U64(session.State,"ticks"));
+            var previously=new HashSet<string>(signals.CheckedItems.Cast<Signal>().Select(x=>x.Name));
+            waveform.Trace=t;signals.Items.Clear();
+            var ordered=t.Signals.Where(s=>s.Name.Contains(".gpioa.")||s.Name.Contains(".gpioc.")||s.Name.Contains(".gpiod.")).OrderByDescending(s=>s.Changes.Count>1).ThenBy(s=>s.Name).ToList();
+            for(int i=0;i<ordered.Count;i++)signals.Items.Add(ordered[i],previously.Count>0?previously.Contains(ordered[i].Name):i<4);
+            note.Text=t.Truncated?"Первые 250 000 записей":"Тики 0–"+t.End+" · 0 низкий, 1 высокий, Z/X неопределённые";
+            UpdateWave();
+        }
+        void UpdateWave()
+        {if(waveform.Trace==null)return;waveform.From=0;waveform.To=Math.Max(1UL,waveform.Trace.End);waveform.Selected=signals.CheckedItems.Cast<Signal>().Take(6).ToList();waveform.Invalidate();}
+        static PeripheralGroup[] Peripherals()
+        {
+            var groups=new List<PeripheralGroup>();
+            foreach(var g in new[]{new {n="GPIOA",a=0x40010800UL},new {n="GPIOC",a=0x40011000UL},new {n="GPIOD",a=0x40011400UL}})
+                groups.Add(new PeripheralGroup(g.n,g.a,new[]{"CFGLR","CFGHR","INDR","OUTDR","LCKR"},new[]{0,4,8,12,24}));
+            groups.Add(new PeripheralGroup("RCC",0x40021000,new[]{"CTLR","CFGR0","INTR","APB2PRSTR","APB1PRSTR","AHBPCENR","APB2PCENR","APB1PCENR","RSTSCKR"},new[]{0,4,8,12,16,20,24,28,36}));
+            groups.Add(new PeripheralGroup("ADC",0x40012400,new[]{"STATR","CTLR1","CTLR2","SAMPTR2","RSQR1","RSQR2","RSQR3"},new[]{0,4,8,16,44,48,52}));
+            groups.Add(new PeripheralGroup("SPI1",0x40013000,new[]{"CTLR1","CTLR2","STATR"},new[]{0,4,8}));
+            groups.Add(new PeripheralGroup("I2C1",0x40005400,new[]{"CTLR1","CTLR2","OADDR1","OADDR2","STAR1","STAR2","CKCFGR"},new[]{0,4,8,12,20,24,28}));
+            groups.Add(new PeripheralGroup("USART1",0x40013800,new[]{"STATR","BRR","CTLR1","CTLR2","CTLR3","GPR"},new[]{0,8,12,16,20,24}));
+            foreach(var g in new[]{new {n="TIM1",a=0x40012c00UL},new {n="TIM2",a=0x40000000UL}})
+                groups.Add(new PeripheralGroup(g.n,g.a,new[]{"CTLR1","CTLR2","SMCFGR","DMAINTENR","INTFR","CHCTLR1","CHCTLR2","CCER","CNT","PSC","ATRLR","CH1CVR","CH2CVR","CH3CVR","CH4CVR"},new[]{0,4,8,12,16,24,28,32,36,40,44,52,56,60,64}));
+            return groups.ToArray();
+        }
+    }
+}

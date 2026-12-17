@@ -282,6 +282,12 @@ namespace VeloxEmu
         static float Y(string value, int top)
         { return value == "1" ? top + 9 : value == "0" ? top + 34 : top + 21; }
 
+        static string ShortName(string name)
+        {
+            Match m = Regex.Match(name, @".gpio([acd]).pin(d+)$");
+            return m.Success ? "P" + m.Groups[1].Value.ToUpperInvariant() + m.Groups[2].Value : name.Replace("remu.board.ch32v003.", "");
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -289,7 +295,8 @@ namespace VeloxEmu
             using (var label = new SolidBrush(Color.FromArgb(215, 229, 241)))
             using (var sub = new SolidBrush(Color.FromArgb(133, 159, 182)))
             using (var green = new Pen(Color.FromArgb(106, 239, 177), 2))
-            using (var unknown = new Pen(Color.FromArgb(255, 177, 91), 2))
+            using (var unknown = new Pen(Color.FromArgb(255, 177, 91), 2) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash })
+            using (var highZ = new Pen(Color.FromArgb(159, 178, 196), 2) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot })
             using (var grid = new Pen(Color.FromArgb(48, 65, 83)))
             {
                 if (Trace == null || Selected.Count == 0)
@@ -313,7 +320,7 @@ namespace VeloxEmu
                     Signal s = Selected[row]; int y = 30 + row * 48;
                     if (y >= Height) break;
                     using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                        g.DrawString(s.Name.Replace("remu.", ""), Font, label, new RectangleF(6, y + 12, left - 9, 24), sf);
+                        g.DrawString(ShortName(s.Name), Font, label, new RectangleF(6, y + 12, left - 9, 24), sf);
                     g.DrawLine(grid, 0, y + 46, Width, y + 46);
                     int a = UpperBound(s.Changes, From), b = UpperBound(s.Changes, To);
                     if (b - a > 10000)
@@ -328,7 +335,7 @@ namespace VeloxEmu
                         float x1 = X(prev, left, width), x2 = X(next, left, width);
                         if (s.Width == 1)
                         {
-                            Pen pen = last == "0" || last == "1" ? green : unknown;
+                            Pen pen = last == "0" || last == "1" ? green : last == "z" ? highZ : unknown;
                             g.DrawLine(pen, x1, Y(last, y), x2, Y(last, y));
                             if (i < b) g.DrawLine(green, x2, Y(last, y), x2, Y(s.Changes[i].Value, y));
                         }
@@ -368,7 +375,7 @@ namespace VeloxEmu
 
         public MainWindow()
         {
-            Text = "VELOX-EMU 0.2  |  CH32V003";
+            Text = "VELOX-EMU 0.3  |  CH32V003";
             Width = 1130; Height = 800; MinimumSize = new Size(850, 650);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 10F);
@@ -376,7 +383,7 @@ namespace VeloxEmu
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 5 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(root);
@@ -420,7 +427,12 @@ namespace VeloxEmu
             ButtonStyle(cancel, "Остановить", false); cancel.Width = 120; cancel.Enabled = false;
             ButtonStyle(folder, "Папка результатов", false); folder.Width = 175; folder.Enabled = false;
             status.Text = "Готов"; status.AutoSize = true; status.Margin = new Padding(12, 10, 0, 0);
-            commands.Controls.AddRange(new Control[] { run, cancel, folder, status });
+            var debugger = new Button();
+            ButtonStyle(debugger, "Живая отладка…", true); debugger.Width = 155;
+            foreach (var button in new[] { run, cancel, folder, debugger }) { button.Dock = DockStyle.None; button.Height = 34; }
+            commands.AutoScroll = true;
+            commands.Controls.AddRange(new Control[] { run, cancel, folder, debugger, status });
+            debugger.Click += delegate { using (var live = new LiveWindow(image.Text.Trim())) live.ShowDialog(this); };
             root.Controls.Add(commands, 0, 2);
             run.Click += async delegate { await Execute(); };
             cancel.Click += delegate { if (cancellation != null) cancellation.Cancel(); };
@@ -559,6 +571,92 @@ namespace VeloxEmu
     static class SelfTest
     {
         static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+
+        static ulong RegisterValue(LiveSession session, string name)
+        {
+            foreach (var entry in (object[])session.Cpu["registers"])
+            {
+                var r=(Dictionary<string,object>)entry;
+                if (LiveSession.Str(r,"name")==name) return LiveSession.U64(r,"value");
+            }
+            throw new Exception("register missing: "+name);
+        }
+        static string IHex(byte[] firmware)
+        {
+            var sb=new StringBuilder();
+            for(int i=0;i<firmware.Length;i+=16)
+            {
+                int len=Math.Min(16,firmware.Length-i);
+                var rec=new List<byte>{(byte)len,(byte)(i>>8),(byte)i,0};
+                rec.AddRange(firmware.Skip(i).Take(len));
+                rec.Add(unchecked((byte)(-rec.Sum(x=>(int)x))));
+                sb.Append(":").AppendLine(BitConverter.ToString(rec.ToArray()).Replace("-",""));
+            }
+            sb.AppendLine(":00000001FF");return sb.ToString();
+        }
+        static byte[] Elf(byte[] firmware)
+        {
+            using(var stream=new MemoryStream())
+            using(var w=new BinaryWriter(stream))
+            {
+                w.Write(new byte[]{0x7f,69,76,70,1,1,1,0,0,0,0,0,0,0,0,0});
+                w.Write((ushort)2);w.Write((ushort)243);w.Write(1u);
+                w.Write(0u);w.Write(52u);w.Write(0u);w.Write(8u);
+                w.Write((ushort)52);w.Write((ushort)32);w.Write((ushort)1);w.Write((ushort)40);w.Write((ushort)0);w.Write((ushort)0);
+                w.Write(1u);w.Write(0x100u);w.Write(0u);w.Write(0u);
+                w.Write((uint)firmware.Length);w.Write((uint)firmware.Length);w.Write(5u);w.Write(0x100u);
+                stream.SetLength(0x100);stream.Position=0x100;w.Write(firmware);return stream.ToArray();
+            }
+        }
+        static void Live(string bin, string root)
+        {
+            byte[] firmware=File.ReadAllBytes(bin);
+            using(var live=new LiveSession(bin,root))
+            {
+                Check(live.PC==0 && live.Reason=="Ready","live initial state");
+                Check(live.Memory(0,firmware.Length).SequenceEqual(firmware),"live flash exact bytes");
+                live.Send(LiveSession.Request("write","address",0x20000000u,"hex","11223344"));
+                Check(live.Memory(0x20000000,4).SequenceEqual(new byte[]{0x11,0x22,0x33,0x44}),"SRAM write/read");
+                live.Send(LiveSession.Request("pin","pin",7,"value","1"));
+                var pins=(Dictionary<string,object>)live.State["pins"];
+                Check(LiveSession.Str(pins,"PC4")=="1","physical pin 7 -> PC4");
+                live.Send(LiveSession.Request("pin","pin",8,"value","1"));
+                pins=(Dictionary<string,object>)live.State["pins"];
+                Check(LiveSession.Str(pins,"PD1")=="1"&&LiveSession.Str(pins,"PD4")=="1"&&LiveSession.Str(pins,"PD5")=="1","shared pin 8 drive");
+                live.Send(LiveSession.Request("pin","pin",8,"value","z"));
+                live.Send(LiveSession.Request("break","address",8,"enabled",true));
+                live.Send(LiveSession.Request("step"));
+                Check(live.PC==4 && LiveSession.U64(live.State,"instructions")==1,"step PC");
+                live.Send(LiveSession.Request("run","count",100));
+                Check(live.PC==8 && live.Reason=="Breakpoint","breakpoint hit");
+                live.Send(LiveSession.Request("step"));
+                Check(live.PC==12,"step over current breakpoint");
+                live.Send(LiveSession.Request("run","count",100));
+                Check(live.PC==52 && live.Reason=="Halted" && LiveSession.U64(live.State,"instructions")==13,"persistent run result");
+                Check(live.Memory(0x20000000,4).SequenceEqual(new byte[]{0x11,0x22,0x33,0x44}),"SRAM persists across steps");
+                pins=(Dictionary<string,object>)live.State["pins"];
+                Check(LiveSession.Str(pins,"PC1")=="1","PC1 output after firmware");
+                var words=(object[])live.Send(LiveSession.Request("words","addresses",new uint[]{0x4001100c}));
+                Check((LiveSession.U64((Dictionary<string,object>)words[0],"value")&2)==2,"word MMIO output register");
+                var v=Vcd.Read(live.TracePath);
+                Check(v.Signals.Any(x=>x.Name.EndsWith(".gpioc.pin1")&&x.Changes.Any(y=>y.Value=="1")),"continuous live VCD");
+            }
+            string adc=Path.Combine(root,"adc.bin");
+            File.WriteAllBytes(adc,LiveSession.Unhex("b722014093820240370340001303130023a4620083a3c2046f000000"));
+            using(var live=new LiveSession(adc,root))
+            {
+                live.Send(LiveSession.Request("adc","channel",0,"value",731));
+                live.Send(LiveSession.Request("run","count",6));
+                Check(RegisterValue(live,"x7")==731,"ADC guest read uses host sample");
+            }
+            string hex=Path.Combine(root,"demo.hex"), elf=Path.Combine(root,"demo.elf");
+            File.WriteAllText(hex,IHex(firmware),Encoding.ASCII);File.WriteAllBytes(elf,Elf(firmware));
+            foreach(string f in new[]{hex,elf})
+                using(var live=new LiveSession(f,root)){live.Send(LiveSession.Request("run","count",100));Check(live.Reason=="Halted"&&live.PC==52,"real live HEX/ELF boot: "+f);}
+            Check(RvDecode.Decode(firmware,0,0)=="lui x5, 0x40021","RV32 disassembler");
+            Check(RvDecode.Decode(new byte[]{1,0},0,0)=="c.nop","RVC disassembler");
+        }
+
         public static void Run(string report)
         {
             string root = Path.Combine(Path.GetTempPath(), "VELOX test " + Guid.NewGuid().ToString("N"));
@@ -583,8 +681,12 @@ namespace VeloxEmu
                 File.WriteAllText(testVcd, "$scope module remu $end\n$var wire 1 ! pin $end\n$var wire 4 \" bus $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\nb0010 \"\n#12\n1!\nb1010 \"\n#15\nz!\n");
                 var trace = Vcd.Read(testVcd);
                 Check(trace.End == 15 && trace.Signals[0].Changes[2].Value == "z" && trace.Signals[1].Changes[1].Value == "1010", "VCD parser");
+                Live(bin,root);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                using (var debug = new LiveWindow(bin)) { debug.PerformLayout(); }
+                using (var chip = new ChipDiagram { Size = new Size(800, 300) })
+                using (var chipBmp = new Bitmap(800, 300)) { chip.DrawToBitmap(chipBmp, new Rectangle(0,0,800,300)); }
                 using (var form = new MainWindow())
                 {
                     form.Display(result);
@@ -593,7 +695,7 @@ namespace VeloxEmu
                     using (var wave = new Waveform { Size = new Size(800, 300), Trace = trace, Selected = trace.Signals, From = 0, To = 15 })
                     using (var bmp = new Bitmap(800, 300)) { wave.DrawToBitmap(bmp, new Rectangle(0, 0, 800, 300)); }
                 }
-                File.WriteAllText(report, "PASS: Windows argument quoting, CLI BIN/HEX/ELF routing, real CH32V003 binary execution (13 instructions), register JSON decoding, scalar/vector VCD parsing, WinForms construction and waveform drawing.");
+                File.WriteAllText(report, "PASS: batch execution, persistent step/continue/breakpoint, Flash/SRAM access, SRAM persistence, GPIO package inputs and output, MMIO word read, real guest ADC sample, actual BIN/HEX/ELF execution, continuous VCD, RV32/C decoding, WinForms construction and drawing.");
             }
             finally { try { Directory.Delete(root, true); } catch (IOException) { } }
         }

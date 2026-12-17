@@ -101,7 +101,7 @@ fn native_format(requested: FirmwareFormatArg, bytes: &[u8]) -> FirmwareFormatAr
     }
 }
 
-fn byte_addressed_image(
+pub(super) fn byte_addressed_image(
     target: TargetId,
     format: FirmwareFormatArg,
     bytes: &[u8],

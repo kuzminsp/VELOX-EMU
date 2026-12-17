@@ -40,6 +40,18 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Build Windows desktop frontend
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw ".NET Framework C# compiler not found" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $src = (Resolve-Path 'desktop\VeloxEmu.cs').Path
+          $debug = (Resolve-Path 'desktop\LiveDebug.cs').Path
+          $out = Join-Path (Resolve-Path dist).Path 'VELOX-EMU.exe'
+          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src" "$debug"
+          if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
+
       - name: Build native Windows executable
         run: cargo build --locked --release -p remu-cli --target x86_64-pc-windows-msvc
 
@@ -80,20 +92,10 @@ jobs:
           }
           Write-Host 'CH32V003 native-image smoke test passed'
 
-      - name: Build Windows desktop frontend
-        shell: pwsh
-        run: |
-          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          if (-not (Test-Path $csc)) { throw ".NET Framework C# compiler not found" }
-          $src = (Resolve-Path 'desktop\VeloxEmu.cs').Path
-          $out = Join-Path (Resolve-Path dist).Path 'VELOX-EMU.exe'
-          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src"
-          if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
-          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
-
       - name: Test Windows desktop frontend with real emulator
         shell: pwsh
         run: |
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
           $exe = (Resolve-Path dist/VELOX-EMU.exe).Path
           $report = Join-Path (Resolve-Path dist).Path 'GUI-SELF-TEST.txt'
           $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
@@ -116,7 +118,7 @@ jobs:
       - name: Upload verified Windows package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: VELOX-EMU-windows-x64
+          name: VELOX-EMU-v0.3-windows-x64
           path: dist/
           if-no-files-found: error
           retention-days: 30
