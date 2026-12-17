@@ -1,0 +1,74 @@
+name: Windows desktop quick validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/desktop-validation.yml"
+      - "desktop/**"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Check out GUI source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download pinned previously tested Windows engine
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49970881169 --repo kuzminsp/VELOX-EMU --name VELOX-EMU-windows-x64 --dir dist
+          if ($LASTEXITCODE -ne 0) { throw "Pinned engine artifact unavailable; use full Windows build" }
+          if ((Get-Content dist/BUILD-COMMIT.txt -Raw).Trim() -ne '436bba83ee4bdca7196ceaa8191abaeec9d91734') { throw "Unexpected engine provenance" }
+          $actual = (Get-FileHash dist/remu.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = ((Get-Content dist/SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]
+          if ($actual -ne $expected) { throw "Unexpected engine hash" }
+
+      - name: Build Windows desktop frontend
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw ".NET Framework C# compiler not found" }
+          $src = (Resolve-Path 'desktop\VeloxEmu.cs').Path
+          $out = Join-Path (Resolve-Path dist).Path 'VELOX-EMU.exe'
+          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src"
+          if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
+
+      - name: Test Windows desktop frontend with real emulator
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/VELOX-EMU.exe).Path
+          $report = Join-Path (Resolve-Path dist).Path 'GUI-SELF-TEST.txt'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Desktop self-test failed" }
+          if (-not (Select-String -Path $report -SimpleMatch 'PASS:' -Quiet)) { throw "Desktop self-test did not report PASS" }
+
+
+      - name: Package verified frontend and pinned engine
+        shell: pwsh
+        run: |
+          Copy-Item desktop/README.ru.md dist/README-GUI.ru.md
+          git rev-parse HEAD | Set-Content -Encoding ascii dist/GUI-COMMIT.txt
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+
+      - name: Upload GUI validation package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: VELOX-EMU-desktop-v0.2-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
