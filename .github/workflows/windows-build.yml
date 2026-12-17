@@ -41,6 +41,8 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/td_test.c -o /tmp/td-test && /tmp/td-test
       - name: Test dual reward and compact action memory on host
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/avoid_test.c -o /tmp/avoid-test && /tmp/avoid-test
+      - name: Test experience CRC restore and adaptive exploration on host
+        run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/experience_test.c -o /tmp/experience-test && /tmp/experience-test
       - name: Build native firmware variants
         run: bash firmware/thermobot/build.sh out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -266,6 +268,10 @@ jobs:
       - name: Compare thermal and dual discomfort policies
         shell: pwsh
         run: ./firmware/thermobot/compare-avoid.ps1
+
+      - name: Verify experience persistence and episodic transfer
+        shell: pwsh
+        run: ./firmware/thermobot/compare-life.ps1
 
       - name: Verify repeatable headless experiment
         shell: pwsh

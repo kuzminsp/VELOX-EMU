@@ -34,6 +34,9 @@ typedef unsigned int u32;
 #ifndef AVOID_MODE
 #define AVOID_MODE 0
 #endif
+#ifndef LIFE
+#define LIFE 0
+#endif
 #if ASSOCIATIVE
 #include "memory.h"
 #endif
@@ -51,6 +54,9 @@ typedef unsigned int u32;
 #endif
 #if AVOID
 #include "avoid.h"
+#endif
+#if LIFE
+#include "experience.h"
 #endif
 struct observation {u32 magic,version,mode,epochs,input0,input1,comfort,output0,output1,rng;};
 __attribute__((section(".observation"))) volatile struct observation obs;
@@ -76,6 +82,9 @@ __attribute__((section(".td"))) volatile struct td_memory td;
 #if AVOID
 __attribute__((section(".avoid_memory"))) volatile struct avoid_memory avoid;
 #endif
+#if LIFE
+__attribute__((section(".experience_report"))) volatile struct experience_report experience;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -98,7 +107,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -124,6 +133,10 @@ void main(void){
     avoid_reset(&avoid);
     u32 avoid_previous0=0,avoid_previous1=0,avoid_previous_state=0,avoid_previous_action=0;
 #endif
+#if LIFE
+    experience_reset(&experience);
+    experience_load(&avoid,&experience,(const volatile struct experience_blob*)0x00003c00u);
+#endif
     for(;;){
         u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
 #if CONTEXTUAL
@@ -146,6 +159,9 @@ void main(void){
         if(obs.epochs)avoid_update(&avoid,avoid_previous_state,avoid_previous_action,state,
             td_reward(avoid_previous0,current0),proximity_reward(avoid_previous1,current1),
             current1<AVOID_NEAR,obs.mode!=13);
+#if LIFE
+        u32 exploration_mask=experience_rate(&experience,current0,current1,avoid.last_reward,obs.epochs!=0);
+#endif
         avoid_previous0=current0;avoid_previous1=current1;
 #endif
 #if ASSOCIATIVE
@@ -168,7 +184,11 @@ void main(void){
         // Both control and adaptive images compute the same candidates.
         // Only adaptive mode is allowed to act on the learned prediction.
 #if AVOID
+#if LIFE
+        struct choice chosen=avoid_choose_rate(&avoid,state,obs.rng,1,exploration_mask);
+#else
         struct choice chosen=avoid_choose(&avoid,state,obs.rng,obs.mode!=12);
+#endif
         avoid_previous_state=state;avoid_previous_action=chosen.selected;
         avoid.last_state=state;avoid.last_action=chosen.selected;
 #elif TD

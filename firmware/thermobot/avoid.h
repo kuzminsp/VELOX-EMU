@@ -58,8 +58,8 @@ static inline void avoid_update(volatile struct avoid_memory *m,unsigned int sta
     m->near_steps+=near;m->total_reward+=reward;
     m->total_thermal+=thermal;m->total_proximity+=proximity;m->updates++;
 }
-static inline struct choice avoid_choose(const volatile struct avoid_memory *m,
-    unsigned int state,unsigned int rng,unsigned int adaptive){
+static inline struct choice avoid_choose_rate(const volatile struct avoid_memory *m,
+    unsigned int state,unsigned int rng,unsigned int adaptive,unsigned int mask_rate){
     struct choice c;
     c.proposed=16;c.selected=rng&15u;c.kind=0;c.score=-32768;
     unsigned int mask=m->visited[state];
@@ -71,9 +71,13 @@ static inline struct choice avoid_choose(const volatile struct avoid_memory *m,
     }
     if(adaptive){
         if(c.proposed==16)c.kind=3;
-        else if(((rng>>16)&3u)==0)c.kind=1;
+        else if(((rng>>16)&mask_rate)==0)c.kind=1;
         else{c.kind=2;c.selected=c.proposed;}
     }
     return c;
+}
+static inline struct choice avoid_choose(const volatile struct avoid_memory *m,
+    unsigned int state,unsigned int rng,unsigned int adaptive){
+    return avoid_choose_rate(m,state,rng,adaptive,3u);
 }
 #endif

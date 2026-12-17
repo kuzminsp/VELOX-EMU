@@ -21,6 +21,8 @@ namespace VeloxEmu
         public bool? Trace {get;set;}
         public WorldConfig World {get;set;}
         public bool ObserveThermobot {get;set;}
+        public bool ExperienceCheckpoint {get;set;}
+        public string ExperienceInput {get;set;}
     }
     static class Experiment
     {
@@ -34,6 +36,42 @@ namespace VeloxEmu
             live.Send(LiveSession.Request("adc","channel",0,"value",world.TemperatureCode));
             live.Send(LiveSession.Request("adc","channel",1,"value",world.DistanceCode));
         }
+        const int ExperienceAddress=0x3c00,ExperiencePayload=612,ExperienceLength=628;
+        static uint ExperienceCrc(byte[] bytes,int offset,int count)
+        {
+            uint crc=0xffffffffu;
+            for(int i=0;i<count;i++){
+                crc^=bytes[offset+i];
+                for(int b=0;b<8;b++)crc=(crc>>1)^((crc&1u)!=0?0xedb88320u:0u);
+            }
+            return ~crc;
+        }
+        static byte[] ExperienceBlob(byte[] payload,int offset)
+        {
+            byte[] blob=new byte[ExperienceLength];
+            Buffer.BlockCopy(BitConverter.GetBytes(0x56455831u),0,blob,0,4);
+            Buffer.BlockCopy(BitConverter.GetBytes(1u),0,blob,4,4);
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)ExperiencePayload),0,blob,8,4);
+            Buffer.BlockCopy(payload,offset,blob,16,ExperiencePayload);
+            Buffer.BlockCopy(BitConverter.GetBytes(ExperienceCrc(blob,16,ExperiencePayload)),0,blob,12,4);
+            return blob;
+        }
+        static uint ValidateExperience(byte[] blob)
+        {
+            if(blob.Length!=ExperienceLength||BitConverter.ToUInt32(blob,0)!=0x56455831u||
+                BitConverter.ToUInt32(blob,4)!=1||BitConverter.ToUInt32(blob,8)!=ExperiencePayload||
+                BitConverter.ToUInt32(blob,12)!=ExperienceCrc(blob,16,ExperiencePayload))
+                throw new InvalidDataException("Experience checkpoint header or CRC invalid");
+            uint occupied=0;
+            for(int j=0;j<288;j++){
+                int q=BitConverter.ToInt16(blob,16+j*2);
+                uint mask=BitConverter.ToUInt16(blob,592+(j/16)*2);
+                bool visited=(mask&(1u<<(j%16)))!=0;
+                if(q<-8192||q>8192||(!visited&&q!=0))throw new InvalidDataException("Experience checkpoint values invalid");
+                if(visited)occupied++;
+            }
+            return occupied;
+        }
         public static int Execute(string configPath)
         {
             var json=new JavaScriptSerializer();
@@ -45,6 +83,19 @@ namespace VeloxEmu
             string firmware=Path.GetFullPath(Path.Combine(baseDir,c.Firmware)),root=Path.GetFullPath(Path.Combine(baseDir,c.Output));
             if(!File.Exists(firmware))throw new FileNotFoundException("Firmware",firmware);
             Directory.CreateDirectory(root);
+            byte[] bootExperience=null;uint expectedRestore=0;
+            if(c.ExperienceCheckpoint){
+                if(!c.ObserveThermobot)throw new ArgumentException("Experience requires ThermoBot observation");
+                bootExperience=string.IsNullOrWhiteSpace(c.ExperienceInput)?ExperienceBlob(new byte[ExperiencePayload],0):File.ReadAllBytes(Path.GetFullPath(Path.Combine(baseDir,c.ExperienceInput)));
+                expectedRestore=ValidateExperience(bootExperience);
+                if(new FileInfo(firmware).Length>ExperienceAddress)throw new InvalidDataException("Firmware overlaps experience flash page");
+                byte[] program=File.ReadAllBytes(firmware),image=new byte[ExperienceAddress+ExperienceLength];
+                for(int j=0;j<image.Length;j++)image[j]=0xff;
+                Buffer.BlockCopy(program,0,image,0,program.Length);
+                Buffer.BlockCopy(bootExperience,0,image,ExperienceAddress,ExperienceLength);
+                firmware=Path.Combine(root,"experience-boot.bin");File.WriteAllBytes(firmware,image);
+                File.WriteAllBytes(Path.Combine(root,"experience-input.bin"),bootExperience);
+            }else if(!string.IsNullOrWhiteSpace(c.ExperienceInput))throw new ArgumentException("ExperienceInput requires ExperienceCheckpoint:true");
             var summaries=new List<object>();
             for(int i=0;i<c.Repeat;i++)
             {
@@ -78,13 +129,13 @@ namespace VeloxEmu
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
-                    object observation=null, associations=null, prediction=null, policy=null, context=null, td=null, avoidance=null;
+                    object observation=null, associations=null, prediction=null, policy=null, context=null, td=null, avoidance=null, experience=null;
                     if(c.ObserveThermobot){
                         byte[] bytes=live.Memory(0x20000000UL,40);
                         var fields=new[]{"magic","version","mode","epochs","input0","input1","comfort","output0","output1","rng"};
                         var values=new Dictionary<string,uint>();
                         for(int j=0;j<fields.Length;j++)values[fields[j]]=BitConverter.ToUInt32(bytes,j*4);
-                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>7))throw new InvalidDataException("ThermoBot observer signature mismatch");
+                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>8))throw new InvalidDataException("ThermoBot observer signature mismatch");
                         observation=values;
                         if(values["version"]>=2&&values["version"]<=6){
                             byte[] mem=live.Memory(0x20000028UL,268);
@@ -110,7 +161,7 @@ namespace VeloxEmu
                             prediction=new {scored=scored,cold=BitConverter.ToUInt32(p,offset+4),absolute_error=errors,zero_baseline_error=baseline,last_prediction=last,channels=new[]{"temperature_adc","range_adc","comfort"}};
                         }
                         if(values["version"]>=4){
-                            byte[] p=live.Memory(values["version"]==7?0x20000028UL:0x20000190UL,68);
+                            byte[] p=live.Memory(values["version"]>=7?0x20000028UL:0x20000190UL,68);
                             uint active=BitConverter.ToUInt32(p,0);
                             if(active>1)throw new InvalidDataException("ThermoBot policy slot invalid");
                             int offset=4+(int)active*32;
@@ -131,17 +182,26 @@ namespace VeloxEmu
                             for(int j=0;j<144;j++)cells.Add(new {state=j/16,action=j%16,q4=BitConverter.ToInt16(p,32+j*2),visits=p[320+j]});
                             td=new {updates=BitConverter.ToUInt32(p,0),occupied=BitConverter.ToUInt32(p,4),bootstrap_nonzero=BitConverter.ToUInt32(p,8),total_reward_q4=BitConverter.ToInt32(p,12),last_reward_q4=BitConverter.ToInt32(p,16),last_bootstrap_q4=BitConverter.ToInt32(p,20),last_state=BitConverter.ToUInt32(p,24),last_action=BitConverter.ToUInt32(p,28),cells=cells};
                         }
-                        if(values["version"]==7){
+                        if(values["version"]>=7){
                             byte[] p=live.Memory(0x2000006cUL,656);
                             var cells=new List<object>();
                             for(int j=0;j<288;j++){
                                 uint mask=BitConverter.ToUInt16(p,620+(j/16)*2);
                                 cells.Add(new {state=j/16,action=j%16,q4=BitConverter.ToInt16(p,44+j*2),visited=(mask&(1u<<(j%16)))!=0});
                             }
+                            if(values["version"]==8){
+                                byte[] e=live.Memory(0x200002fcUL,28);
+                                uint accepted=BitConverter.ToUInt32(e,0),restored=BitConverter.ToUInt32(e,4),crc=BitConverter.ToUInt32(e,8);
+                                if(bootExperience!=null&&(accepted!=1||restored!=expectedRestore||crc!=BitConverter.ToUInt32(bootExperience,12)))throw new InvalidDataException("Guest did not restore supplied experience");
+                                byte[] snapshot=ExperienceBlob(p,44);uint snapshotCount=ValidateExperience(snapshot);
+                                File.WriteAllBytes(Path.Combine(live.DirectoryPath,"experience.bin"),snapshot);
+                                experience=new {accepted=accepted,restored=restored,crc=crc,stall=BitConverter.ToUInt32(e,12),low_rate=BitConverter.ToUInt32(e,16),normal_rate=BitConverter.ToUInt32(e,20),high_rate=BitConverter.ToUInt32(e,24),snapshot_crc=BitConverter.ToUInt32(snapshot,12),snapshot_occupied=snapshotCount};
+                            }
                             avoidance=new {updates=BitConverter.ToUInt32(p,0),occupied=BitConverter.ToUInt32(p,4),bootstrap_nonzero=BitConverter.ToUInt32(p,8),near_steps=BitConverter.ToUInt32(p,12),total_reward_q4=BitConverter.ToInt32(p,16),total_thermal_q4=BitConverter.ToInt32(p,20),total_proximity_q4=BitConverter.ToInt32(p,24),last_reward_q4=BitConverter.ToInt32(p,28),last_bootstrap_q4=BitConverter.ToInt32(p,32),last_state=BitConverter.ToUInt32(p,36),last_action=BitConverter.ToUInt32(p,40),cells=cells};
                         }
+                        if(bootExperience!=null&&values["version"]!=8)throw new InvalidDataException("Wrong firmware for experience checkpoint");
                     }
-                    var summary=new {observation=observation,associations=associations,prediction=prediction,policy=policy,context=context,td=td,avoidance=avoidance,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    var summary=new {observation=observation,associations=associations,prediction=prediction,policy=policy,context=context,td=td,avoidance=avoidance,experience=experience,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);

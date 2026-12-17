@@ -113,3 +113,25 @@ Historical diagnostic tables are omitted for these modes; old binaries and
 observation layouts are preserved. Static RAM 764 bytes, stack reserve 1284.
 Reward weights and cutoff are experimental design choices, not calibrated
 hardware safety parameters. Report contact time independently on the host.
+
+## 0.8.4: separate lives, durable experiment checkpoints
+Observer version 8, mode 15 (life), retains version 7 table and policy layout,
+adding 28-byte telemetry at 0x200002fc (792 bytes static RAM, 1256 stack reserve).
+A portable little-endian VEX1 record, 628 bytes, holds the 288 Q4 values and
+18 visited masks, length and CRC32. Code is restricted below flash offset
+0x3c00; the record occupies part of the last 1 KiB. On startup the guest
+verifies header, CRC and all Q bounds/visited invariants before copying.
+It does not restore counters, PRNG or physical state. A blank valid record
+provides a matched cold boot. Experiment CLI supports ExperienceCheckpoint:true
+and an optional ExperienceInput path. It constructs a temporary flash image
+with the record, verifies actual guest restore telemetry, and saves the next
+experience.bin from the paused guest SRAM. This is durable host-file assisted
+persistence, NOT autonomous hardware flash erase/programming or reset survival.
+New exploration probability is 1/8 in comfortable clear state, 1/2 after 16
+successive nonpositive reward transitions otherwise, 1/4 by default.
+The host does not provide a phase change notification to the guest.
+Paired staged trials boot in identical initial pose/world for each comparison;
+warm boot imports the prior trained Q table, cold boot imports a valid empty
+record. Training in field A, familiar field A replay, changed field B, return A.
+This is episodic transfer; continuous environmental changes without reboot
+and physical flash programming remain future work. No transfer benefit assumed.
