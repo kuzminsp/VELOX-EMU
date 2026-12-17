@@ -135,3 +135,50 @@ warm boot imports the prior trained Q table, cold boot imports a valid empty
 record. Training in field A, familiar field A replay, changed field B, return A.
 This is episodic transfer; continuous environmental changes without reboot
 and physical flash programming remain future work. No transfer benefit assumed.
+
+
+## v0.8.5: continuous life in a changing world
+
+The Windows experiment runner accepts an optional `ThermalPhases` array.
+Each phase has a unique name, a positive instruction budget and four field
+coefficients. Budgets must sum to `Instructions`; the array cannot be combined
+with `World.RandomField`. Every field must stay within 0–50 °C. Example:
+
+```json
+{
+  "Firmware": "thermobot/thermobot-life.bin",
+  "Output": "continuous-test",
+  "Instructions": 6000000,
+  "TicksPerSecond": 100000,
+  "Obstacles": true,
+  "Repeat": 1,
+  "Seed": 123,
+  "Trace": false,
+  "ObserveThermobot": true,
+  "ExperienceCheckpoint": true,
+  "ThermalPhases": [
+    {"Name":"A","Instructions":2000000,"TemperatureBase":16,"GradientX":14,"GradientY":0,"Wave":0},
+    {"Name":"B","Instructions":2000000,"TemperatureBase":30,"GradientX":-14,"GradientY":0,"Wave":0},
+    {"Name":"A-return","Instructions":2000000,"TemperatureBase":16,"GradientX":14,"GradientY":0,"Wave":0}
+  ]
+}
+```
+
+Use `VELOX-Experiment.exe config.json` from the Windows package. The runner
+changes only the field coefficients at exact instruction boundaries in a
+single live session. It does not reset the CPU, RAM, actuators, pose or
+obstacles, and the guest receives only the usual temperature/range ADC
+samples. The phase summary contains start/end poses, first sampled comfort
+time (null when never observed), differential comfort/discomfort/contact/
+travel totals and cumulative guest counters plus Q-table CRC. The phased
+CSV adds a zero-based phase_index column; the static CSV schema is unchanged.
+Phase snapshots are read-only and can interrupt a guest update.
+
+CI runs two A-B-A schedules with the random control (mode 12), fixed
+exploration Q-learning (mode 14) and adaptive exploration (mode 15).
+Each trial starts cold and remains continuous. A separate short replay checks
+non-multiple-of-1000 boundaries and reproducibility. Artifacts:
+`THERMOBOT-CONTINUOUS.json` and `CONTINUOUS-TRACES/`.
+The comparison is descriptive: virtual time is instruction-scaled, not
+cycle-accurate, and mode 15 has additional instruction overhead.
+This release changes the experimental environment, not the guest firmware.

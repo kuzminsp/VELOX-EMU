@@ -273,6 +273,10 @@ jobs:
         shell: pwsh
         run: ./firmware/thermobot/compare-life.ps1
 
+      - name: Compare uninterrupted adaptation in changing thermal fields
+        shell: pwsh
+        run: ./firmware/thermobot/compare-continuous.ps1
+
       - name: Verify repeatable headless experiment
         shell: pwsh
         run: |

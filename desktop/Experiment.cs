@@ -23,6 +23,7 @@ namespace VeloxEmu
         public bool ObserveThermobot {get;set;}
         public bool ExperienceCheckpoint {get;set;}
         public string ExperienceInput {get;set;}
+        public ThermalPhase[] ThermalPhases {get;set;}
     }
     static class Experiment
     {
@@ -72,6 +73,71 @@ namespace VeloxEmu
             }
             return occupied;
         }
+        static void ValidatePhases(ExperimentConfig c)
+        {
+            if(c.ThermalPhases==null)return;
+            if(c.ThermalPhases.Length<1||c.ThermalPhases.Length>64)throw new ArgumentException("Invalid phase count");
+            if(c.World!=null&&c.World.RandomField)throw new ArgumentException("ThermalPhases and RandomField conflict");
+            long total=0;var names=new HashSet<string>();
+            foreach(var p in c.ThermalPhases){
+                if(p==null||string.IsNullOrWhiteSpace(p.Name)||p.Name.Length>64||!names.Add(p.Name)||p.Instructions<1)
+                    throw new ArgumentException("Invalid thermal phase");
+                RobotWorld.ValidateField(p.TemperatureBase,p.GradientX,p.GradientY,p.Wave);
+                total+=p.Instructions;
+            }
+            if(total!=c.Instructions)throw new ArgumentException("Phase instruction budgets must sum to Instructions");
+        }
+        sealed class PhaseMeasurement
+        {
+            public double StartSeconds,StartTravel,StartComfort,StartDiscomfort,StartContact;
+            public double? FirstComfort;
+            public object StartPose;
+            public ulong StartInstruction,StartTicks;
+            public PhaseMeasurement(RobotWorld w,ulong instruction,ulong ticks)
+            {
+                StartSeconds=w.Seconds;StartTravel=w.TravelMm;StartComfort=w.ComfortSeconds;
+                StartDiscomfort=w.DiscomfortDegreeSeconds;StartContact=w.ContactSeconds;
+                StartPose=Pose(w);StartInstruction=instruction;StartTicks=ticks;
+                Observe(w);
+            }
+            public void Observe(RobotWorld w)
+            {
+                if(!FirstComfort.HasValue&&w.Temperature>=23&&w.Temperature<=25)FirstComfort=w.Seconds-StartSeconds;
+            }
+            static object Pose(RobotWorld w){return new {x_mm=w.X,y_mm=w.Y,heading_rad=w.Heading,temp_c=w.Temperature,distance_mm=w.Distance};}
+            public object Finish(RobotWorld w,LiveSession live,ThermalPhase phase,bool observe)
+            {
+                double seconds=w.Seconds-StartSeconds;
+                object guest=null;
+                if(observe){
+                    byte[] header=live.Memory(0x20000000UL,40);
+                    uint version=BitConverter.ToUInt32(header,4);
+                    if(BitConverter.ToUInt32(header,0)!=0x54424f54u||version<7||version>8)
+                        throw new InvalidDataException("Phased guest requires ThermoBot observer 7 or 8");
+                    byte[] pol=live.Memory(0x20000028UL,68);
+                    uint active=BitConverter.ToUInt32(pol,0);
+                    if(active>1)throw new InvalidDataException("Invalid phased policy slot");
+                    int off=4+(int)active*32;
+                    byte[] mem=live.Memory(0x2000006cUL,656);
+                    byte[] blob=ExperienceBlob(mem,44);
+                    uint occupied=0;
+                    for(int j=0;j<18;j++){uint mask=BitConverter.ToUInt16(mem,620+j*2);for(int b=0;b<16;b++)if((mask&(1u<<b))!=0)occupied++;}
+                    object rates=null;
+                    if(version==8){
+                        byte[] ex=live.Memory(0x200002fcUL,28);
+                        rates=new {low=BitConverter.ToUInt32(ex,16),normal=BitConverter.ToUInt32(ex,20),high=BitConverter.ToUInt32(ex,24)};
+                    }
+                    guest=new {version=version,mode=BitConverter.ToUInt32(header,8),epochs=BitConverter.ToUInt32(header,12),
+                        updates=BitConverter.ToUInt32(mem,0),occupied=occupied,q_crc=BitConverter.ToUInt32(blob,12),
+                        steps=BitConverter.ToUInt32(pol,off),random=BitConverter.ToUInt32(pol,off+4),explore=BitConverter.ToUInt32(pol,off+8),exploit=BitConverter.ToUInt32(pol,off+12),rates=rates};
+                }
+                return new {name=phase.Name,field=phase,start_instruction=StartInstruction,end_instruction=LiveSession.U64(live.State,"instructions"),
+                    start_ticks=StartTicks,end_ticks=LiveSession.U64(live.State,"ticks"),start_seconds=StartSeconds,seconds=seconds,end_seconds=w.Seconds,
+                    start_pose=StartPose,end_pose=Pose(w),first_comfort_seconds=FirstComfort,
+                    comfort_seconds=w.ComfortSeconds-StartComfort,contact_seconds=w.ContactSeconds-StartContact,
+                    discomfort_degree_seconds=w.DiscomfortDegreeSeconds-StartDiscomfort,travel_mm=w.TravelMm-StartTravel,guest=guest};
+            }
+        }
         public static int Execute(string configPath)
         {
             var json=new JavaScriptSerializer();
@@ -79,6 +145,7 @@ namespace VeloxEmu
             if(new FileInfo(configPath).Length>65536)throw new ArgumentException("Configuration too large");
             var c=json.Deserialize<ExperimentConfig>(File.ReadAllText(configPath));
             if(c==null||string.IsNullOrWhiteSpace(c.Firmware)||string.IsNullOrWhiteSpace(c.Output)||c.Instructions<1||c.Instructions>10000000||c.TicksPerSecond<1000||c.TicksPerSecond>48000000||c.Repeat<1||c.Repeat>100)throw new ArgumentException("Invalid experiment configuration");
+            ValidatePhases(c);
             string baseDir=Path.GetDirectoryName(configPath);
             string firmware=Path.GetFullPath(Path.Combine(baseDir,c.Firmware)),root=Path.GetFullPath(Path.Combine(baseDir,c.Output));
             if(!File.Exists(firmware))throw new FileNotFoundException("Firmware",firmware);
@@ -101,20 +168,29 @@ namespace VeloxEmu
             {
                 int seed=unchecked(c.Seed+(c.VarySeed?i:0));
                 var world=new RobotWorld();world.Configure(c.Obstacles,c.World,seed);
+                var phases=c.ThermalPhases;
+                if(phases!=null)world.SetField(phases[0]);
+                var phaseResults=new List<object>();
                 var initial=new {seed=seed,width=world.Width,height=world.Height,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,temp_c=world.Temperature,distance_mm=world.Distance,temperature_base=world.BaseTemperature,gradient_x=world.GradientX,gradient_y=world.GradientY,wave=world.Wave,rectangles=world.Obstacles.ConvertAll(rect=>new double[]{rect.X,rect.Y,rect.Width,rect.Height})};
                 using(var live=new LiveSession(firmware,root,c.Trace??true))
                 {
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"world.json"),json.Serialize(initial),Encoding.UTF8);
+                    if(phases!=null)File.WriteAllText(Path.Combine(live.DirectoryPath,"phases.json"),json.Serialize(phases),Encoding.UTF8);
                     Sensors(live,world);
                     var left=Read(live,"PC1");var right=Read(live,"PC4");
                     ulong ticks=LiveSession.U64(live.State,"ticks"),remaining=(ulong)c.Instructions;
+                    int phaseIndex=0;
+                    ulong phaseEnd=phases==null?remaining:(ulong)phases[0].Instructions;
+                    PhaseMeasurement measurement=phases==null?null:new PhaseMeasurement(world,0,ticks);
                     using(var csv=new StreamWriter(Path.Combine(live.DirectoryPath,"robot.csv"),false,Encoding.UTF8))
                     {
-                        csv.WriteLine("ticks,seconds,x_mm,y_mm,heading_rad,left_duty,right_duty,temp_c,distance_mm,contact");
+                        csv.WriteLine("ticks,seconds,x_mm,y_mm,heading_rad,left_duty,right_duty,temp_c,distance_mm,contact"+(phases==null?"":",phase_index"));
                         while(remaining>0&&!live.Terminal)
                         {
                             ulong before=LiveSession.U64(live.State,"instructions");
-                            live.Send(LiveSession.Request("run","count",Math.Min(remaining,1000UL)));
+                            ulong budget=Math.Min(remaining,1000UL);
+                            if(phases!=null)budget=Math.Min(budget,phaseEnd-before);
+                            live.Send(LiveSession.Request("run","count",budget));
                             ulong executed=LiveSession.U64(live.State,"instructions")-before;
                             remaining-=Math.Min(remaining,executed);
                             ulong now=LiveSession.U64(live.State,"ticks");
@@ -122,13 +198,25 @@ namespace VeloxEmu
                             if(now>ticks&&RobotWorld.Duty(left,l,out dl)&&RobotWorld.Duty(right,r,out dr))
                             {
                                 world.Advance((double)(now-ticks)/c.TicksPerSecond,dl,dr);
-                                csv.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8:R},{9}",now,world.Seconds,world.X,world.Y,world.Heading,world.Left,world.Right,world.Temperature,world.Distance,world.Contact?1:0));
+                                csv.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8:R},{9}",now,world.Seconds,world.X,world.Y,world.Heading,world.Left,world.Right,world.Temperature,world.Distance,world.Contact?1:0)+(phases==null?"":","+phaseIndex.ToString(CultureInfo.InvariantCulture)));
+                                if(measurement!=null)measurement.Observe(world);
                             }
                             left=l;right=r;ticks=now;
+                            if(phases!=null&&before+executed==phaseEnd){
+                                phaseResults.Add(measurement.Finish(world,live,phases[phaseIndex],c.ObserveThermobot));
+                                phaseIndex++;
+                                if(phaseIndex<phases.Length){
+                                    world.SetField(phases[phaseIndex]);
+                                    phaseEnd+=(ulong)phases[phaseIndex].Instructions;
+                                    measurement=new PhaseMeasurement(world,before+executed,now);
+                                }
+                            }
                             if(live.Reason!="InstructionLimit"||executed==0)break;
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
+                    if(phases!=null&&(phaseResults.Count!=phases.Length||remaining!=0))
+                        throw new InvalidOperationException("Thermal phase experiment ended prematurely");
                     object observation=null, associations=null, prediction=null, policy=null, context=null, td=null, avoidance=null, experience=null;
                     if(c.ObserveThermobot){
                         byte[] bytes=live.Memory(0x20000000UL,40);
@@ -201,7 +289,7 @@ namespace VeloxEmu
                         }
                         if(bootExperience!=null&&values["version"]!=8)throw new InvalidDataException("Wrong firmware for experience checkpoint");
                     }
-                    var summary=new {observation=observation,associations=associations,prediction=prediction,policy=policy,context=context,td=td,avoidance=avoidance,experience=experience,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    var summary=new {phases=phaseResults,observation=observation,associations=associations,prediction=prediction,policy=policy,context=context,td=td,avoidance=avoidance,experience=experience,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);

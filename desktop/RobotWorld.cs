@@ -30,6 +30,15 @@ namespace VeloxEmu
         public int RandomObstacles {get;set;}
         public double[][] Rectangles {get;set;}
     }
+    sealed class ThermalPhase
+    {
+        public string Name {get;set;}
+        public int Instructions {get;set;}
+        public double TemperatureBase {get;set;}
+        public double GradientX {get;set;}
+        public double GradientY {get;set;}
+        public double Wave {get;set;}
+    }
     // Explicit fixed-width PRNG: repeatability independent of .NET Random implementation.
     sealed class WorldRandom
     {
@@ -66,6 +75,19 @@ namespace VeloxEmu
             if(double.IsNaN(value)||double.IsInfinity(value)||value<min||value>max)throw new ArgumentException("Invalid world "+name);
             return value;
         }
+        public static void ValidateField(double temperatureBase,double gx,double gy,double wave)
+        {
+            Bound(temperatureBase,0,50,"temperature base");Bound(gx,-50,50,"gradient X");
+            Bound(gy,-50,50,"gradient Y");Bound(wave,-20,20,"wave");
+            double min=temperatureBase+Math.Min(0,gx)+Math.Min(0,gy)-Math.Abs(wave);
+            double max=temperatureBase+Math.Max(0,gx)+Math.Max(0,gy)+Math.Abs(wave);
+            if(min<0||max>50)throw new ArgumentException("Temperature field outside ADC range 0..50 C");
+        }
+        public void SetField(ThermalPhase phase)
+        {
+            ValidateField(phase.TemperatureBase,phase.GradientX,phase.GradientY,phase.Wave);
+            BaseTemperature=phase.TemperatureBase;GradientX=phase.GradientX;GradientY=phase.GradientY;Wave=phase.Wave;
+        }
         public void Configure(bool obstacles,WorldConfig cfg,int seed)
         {
             cfg=cfg??new WorldConfig();var rng=new WorldRandom(seed);
@@ -75,9 +97,7 @@ namespace VeloxEmu
             GradientY=Bound(cfg.GradientY??0,-50,50,"gradient Y");
             Wave=Bound(cfg.Wave??2,-20,20,"wave");
             if(cfg.RandomField){double angle=rng.Next()*2*Math.PI;BaseTemperature=24-7*(Math.Cos(angle)+Math.Sin(angle));GradientX=14*Math.Cos(angle);GradientY=14*Math.Sin(angle);Wave=2;}
-            double min=BaseTemperature+Math.Min(0,GradientX)+Math.Min(0,GradientY)-Math.Abs(Wave);
-            double max=BaseTemperature+Math.Max(0,GradientX)+Math.Max(0,GradientY)+Math.Abs(Wave);
-            if(min<0||max>50)throw new ArgumentException("Temperature field outside ADC range 0..50 C");
+            ValidateField(BaseTemperature,GradientX,GradientY,Wave);
             Obstacles.Clear();
             if(obstacles&&cfg.Rectangles==null){AddRect(Width*.45,Height*.35,Width*.1,Height*.3);AddRect(Width*.7,Height*.1,Width*.1,Height*.16);}
             if(cfg.Rectangles!=null){if(cfg.Rectangles.Length>64)throw new ArgumentException("Too many rectangles");foreach(var rect in cfg.Rectangles){if(rect==null||rect.Length!=4)throw new ArgumentException("Rectangle requires x,y,width,height");AddRect(rect[0],rect[1],rect[2],rect[3]);}}
