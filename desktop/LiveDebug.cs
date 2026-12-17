@@ -388,7 +388,8 @@ namespace VeloxEmu
         }
         static bool Source(LabPart p){return p.Kind=="button"||Analog(p); }
         static bool Analog(LabPart p){return p.Kind=="temperature"||p.Kind=="pot"||p.Kind=="distance";}
-        static int[] Allowed(LabPart p){return Analog(p)?new[]{0,3}:p.Kind=="motor"||p.Kind=="meter"?new[]{0,3,5,6,7}:new[]{0,1,3,5,6,7,8};}
+        internal static int AnalogChannel(int pin){return pin==1?1:pin==3?0:pin==7?2:pin==8?5:-1;}
+        static int[] Allowed(LabPart p){return Analog(p)?new[]{0,1,3,7,8}:p.Kind=="motor"||p.Kind=="meter"?new[]{0,3,5,6,7}:new[]{0,1,3,5,6,7,8};}
         static string PinName(int pin)
         {
             if(pin==0)return "Не подключён";
@@ -439,7 +440,7 @@ namespace VeloxEmu
                 Place(panel,number,10,88);
                 number.ValueChanged+=delegate{p.Value=kind=="temperature"?(int)(number.Value*10): (int)number.Value;};
                 var apply=new Button{Text="Подать ADC",AutoSize=true};Place(panel,apply,105,86);inputControls.Add(apply);
-                apply.Click+=async delegate{if(p.Pin==3)await Send(LiveSession.Request("adc","channel",0,"value",AnalogSample(kind,p.Value)));};
+                apply.Click+=async delegate{if(AnalogChannel(p.Pin)>=0)await Send(LiveSession.Request("adc","channel",AnalogChannel(p.Pin),"value",AnalogSample(kind,p.Value)));};
             }
             else
             {
@@ -511,7 +512,7 @@ namespace VeloxEmu
             foreach(var p in parts)
             {
                 var label=indicators[p];string v=Level(p.Pin);
-                label.Text=p.Pin==0?"Нет соединения":models.ContainsKey(p)?models[p].Status:p.Kind=="led"?"● LED: "+v.ToUpperInvariant():p.Kind=="button"?"Драйвер: "+Drive(p.Pin).ToUpperInvariant():p.Kind=="distance"?"Расстояние, мм / ADC0":"ADC0 / PA2";
+                label.Text=p.Pin==0?"Нет соединения":models.ContainsKey(p)?models[p].Status:p.Kind=="led"?"● LED: "+v.ToUpperInvariant():p.Kind=="button"?"Драйвер: "+Drive(p.Pin).ToUpperInvariant():(p.Kind=="distance"?"Расстояние, мм / ADC":"ADC")+AnalogChannel(p.Pin);
                 label.ForeColor=p.Kind=="led"&&v=="1"?Color.Green:v=="x"?Color.Red:Color.DimGray;
             }
             Invalidate();
@@ -555,6 +556,90 @@ namespace VeloxEmu
         static bool Valid(int n){return n>=0&&n<=4000;}
     }
 
+    // Geometric world, not an electrical or mechanical plant model.
+    sealed class RobotWorld
+    {
+        public const double Side=1000, Radius=40, Track=80, MaxSpeed=200;
+        public double X {get;private set;}
+        public double Y {get;private set;}
+        public double Heading {get;private set;}
+        public double Left {get;private set;}
+        public double Right {get;private set;}
+        public double Seconds {get;private set;}
+        public bool Contact {get;private set;}
+        public RobotWorld(){Reset();}
+        public void Reset(){X=200;Y=500;Heading=0;Left=Right=Seconds=0;Contact=false;}
+        public static double TemperatureAt(double x,double y)
+        {return 16+14*x/Side+2*Math.Sin(2*Math.PI*y/Side);}
+        public double Temperature {get{return TemperatureAt(X,Y);}}
+        public double Distance
+        {
+            get{
+                double dx=Math.Cos(Heading),dy=Math.Sin(Heading);
+                double a=dx>1e-9?(Side-X)/dx:dx< -1e-9?-X/dx:double.PositiveInfinity;
+                double b=dy>1e-9?(Side-Y)/dy:dy< -1e-9?-Y/dy:double.PositiveInfinity;
+                return Math.Max(0,Math.Min(1000,Math.Min(a,b)-Radius));
+            }
+        }
+        public int TemperatureCode {get{return (int)Math.Round(Temperature*1023/50);}}
+        public int DistanceCode {get{return (int)Math.Round(Distance*1023/1000);}}
+        internal static bool Duty(GpioMeasurement old,GpioMeasurement now,out double duty)
+        {
+            duty=0;
+            if(old==null||now==null||now.High<old.High||now.Low<old.Low||now.Z<old.Z||now.X<old.X)return false;
+            ulong high=now.High-old.High;
+            ulong total=high+(now.Low-old.Low)+(now.Z-old.Z)+(now.X-old.X);
+            if(total==0)return false;
+            duty=(double)high/total;return true;
+        }
+        public void Advance(double seconds,double left,double right)
+        {
+            if(seconds<=0||double.IsNaN(seconds)||double.IsInfinity(seconds))return;
+            Left=Math.Max(0,Math.Min(1,left));Right=Math.Max(0,Math.Min(1,right));
+            double v=MaxSpeed*(Left+Right)/2, w=MaxSpeed*(Right-Left)/Track;
+            Contact=false;
+            int steps=(int)Math.Max(1,Math.Ceiling(seconds/0.02));
+            double dt=seconds/steps;
+            for(int i=0;i<steps;i++){
+                double turn=w*dt, next=Heading+turn;
+                double dx=Math.Abs(w)<1e-9?v*dt*Math.Cos(Heading):v/w*(Math.Sin(next)-Math.Sin(Heading));
+                double dy=Math.Abs(w)<1e-9?v*dt*Math.Sin(Heading):v/w*(Math.Cos(Heading)-Math.Cos(next));
+                double nx=X+dx,ny=Y+dy;
+                if(nx<Radius||nx>Side-Radius||ny<Radius||ny>Side-Radius)Contact=true;
+                X=Math.Max(Radius,Math.Min(Side-Radius,nx));Y=Math.Max(Radius,Math.Min(Side-Radius,ny));
+                Heading=Math.Atan2(Math.Sin(next),Math.Cos(next));
+            }
+            Seconds+=seconds;
+        }
+    }
+    sealed class RobotView : Control
+    {
+        public readonly RobotWorld World=new RobotWorld();
+        public RobotView(){Dock=DockStyle.Fill;DoubleBuffered=true;BackColor=Color.FromArgb(22,33,45);}
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);var g=e.Graphics;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float size=Math.Min(Width-36,Height-80);
+            if(size<40)return;
+            float ox=(Width-size)/2,oy=15,k=size/1000;
+            for(int y=0;y<25;y++)for(int x=0;x<25;x++){
+                double t=RobotWorld.TemperatureAt(x*40+20,y*40+20);
+                Color c=t>=23&&t<=25?Color.FromArgb(65,156,101):t<23?Color.FromArgb(44,90+(int)(t*2),180):Color.FromArgb(190,95-(int)((t-25)*5),55);
+                using(var b=new SolidBrush(c))g.FillRectangle(b,ox+x*size/25,oy+y*size/25,size/25+1,size/25+1);
+            }
+            using(var border=new Pen(Color.White,2))g.DrawRectangle(border,ox,oy,size,size);
+            float px=ox+(float)World.X*k,py=oy+(float)World.Y*k,r=(float)RobotWorld.Radius*k;
+            using(var beam=new Pen(Color.WhiteSmoke,1)){beam.DashStyle=System.Drawing.Drawing2D.DashStyle.Dash;g.DrawLine(beam,px,py,px+(float)((World.Distance+RobotWorld.Radius)*Math.Cos(World.Heading))*k,py+(float)((World.Distance+RobotWorld.Radius)*Math.Sin(World.Heading))*k);}
+            using(var b=new SolidBrush(World.Contact?Color.OrangeRed:Color.WhiteSmoke))g.FillEllipse(b,px-r,py-r,r*2,r*2);
+            using(var pen=new Pen(Color.Black,3))g.DrawLine(pen,px,py,px+r*(float)Math.Cos(World.Heading),py+r*(float)Math.Sin(World.Heading));
+            using(var b=new SolidBrush(Color.WhiteSmoke)){
+                g.DrawString(string.Format("X {0:F1} мм  Y {1:F1} мм  угол {2:F1}°  |  {3:F1} °C  |  дальность {4:F0} мм",World.X,World.Y,World.Heading*180/Math.PI,World.Temperature,World.Distance),Font,b,12,oy+size+8);
+                g.DrawString(string.Format("PC1 {0:P0}  PC4 {1:P0}  |  модельное время {2:F3} с  |  {3}",World.Left,World.Right,World.Seconds,World.Contact?"Контакт":"Свободно"),Font,b,12,oy+size+30);
+            }
+        }
+    }
+
     sealed class LiveWindow : Form
     {
         readonly TextBox path = new TextBox(), bpAddress = new TextBox(), memoryAddress = new TextBox(), writeHex = new TextBox();
@@ -566,6 +651,12 @@ namespace VeloxEmu
         readonly RichTextBox memory = new RichTextBox(), uart = new RichTextBox();
         readonly ChipDiagram diagram = new ChipDiagram();
         readonly LabCanvas canvas = new LabCanvas();
+        readonly RobotView robotView=new RobotView();
+        readonly CheckBox robotEnabled=new CheckBox{Text="Подключить полигон к прошивке",AutoSize=true};
+        readonly NumericUpDown robotRate=new NumericUpDown{Minimum=1000,Maximum=48000000,Value=100000,Increment=100000,Width=110,ThousandsSeparator=true};
+        GpioMeasurement robotLeft,robotRight;
+        ulong robotTicks;
+        int sentTemp=-1,sentDistance=-1;
         readonly Waveform waveform = new Waveform();
         readonly CheckedListBox signals = new CheckedListBox();
         readonly Queue<Dictionary<string, object>> inputs = new Queue<Dictionary<string, object>>();
@@ -662,6 +753,13 @@ namespace VeloxEmu
             canvas.Input=async delegate(Dictionary<string,object> request){await QueueInput(request);};
             save.Click+=delegate{try{using(var d=new SaveFileDialog{Filter="Стенд JSON|*.json",DefaultExt="json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.SaveLayout(d.FileName);}catch(Exception ex){Error(ex);}};
             open.Click+=delegate{try{using(var d=new OpenFileDialog{Filter="Стенд JSON|*.json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.LoadLayout(d.FileName);}catch(Exception ex){Error(ex);}};
+            var robotTab=new TabPage("ThermoBot / полигон");
+            tabs.TabPages.Add(robotTab);
+            var robotLayout=Layout(3);robotTab.Controls.Add(robotLayout);
+            var robotBar=Flow();robotLayout.Controls.Add(robotBar,0,0);
+            robotBar.Controls.AddRange(new Control[]{robotEnabled,L("Тиков / модельную секунду:"),robotRate,L("100 000 — ускоренный тест")});
+            robotLayout.Controls.Add(L("PC1 / pin 5: левый; PC4 / pin 7: правый; ADC0 / pin 3: температура; ADC1 / pin 1: расстояние"),0,1);
+            robotLayout.Controls.Add(robotView,0,2);
             var labTimer=new System.Windows.Forms.Timer{Interval=100};
             labTimer.Tick+=delegate{canvas.UpdateState(session!=null&&(!busy||running),session==null?null:diagram.Levels,diagram.Driven,session!=null);open.Enabled=addPart.Enabled=session==null;};
             labTimer.Start();FormClosed+=delegate{labTimer.Stop();labTimer.Dispose();};
@@ -698,12 +796,13 @@ namespace VeloxEmu
         void ControlsState()
         {
             bool ready=session!=null, idle=ready&&!busy, active=idle&&!session.Terminal;
+            robotEnabled.Enabled=robotRate.Enabled=!ready&&!busy;
             load.Enabled=!busy;path.Enabled=!busy;step.Enabled=play.Enabled=active;pause.Enabled=running;
             closeSession.Enabled=idle;addBp.Enabled=removeBp.Enabled=readMemory.Enabled=writeMemory.Enabled=readPeriph.Enabled=idle;
             drivePin.Enabled=setAdc.Enabled=idle||running;refreshTrace.Enabled=idle;output.Enabled=ready;
         }
         void Error(Exception e){status.Text="Ошибка: "+e.Message;}
-        void EndSession(){if(session!=null){session.Dispose();session=null;}canvas.ResetModels();prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
+        void EndSession(){if(session!=null){session.Dispose();session=null;}canvas.ResetModels();robotView.World.Reset();robotLeft=robotRight=null;robotTicks=0;sentTemp=sentDistance=-1;robotView.Invalidate();prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
         async Task LoadFirmware()
         {
             if(busy)return;string image=path.Text.Trim();EndSession();busy=true;ControlsState();status.Text="Загрузка…";
@@ -711,7 +810,7 @@ namespace VeloxEmu
             {
                 session=await Task.Run(()=>new LiveSession(image,Runner.OutputRoot));
                 diagram.Driven.Clear();diagram.Levels=null;prior.Clear();regs.Rows.Clear();code.Rows.Clear();memory.Clear();mmio.Rows.Clear();
-                ShowState();await Disassembly();Trace();
+                ShowState();await RobotInputs();await Disassembly();Trace();
             }
             catch(Exception ex){Error(ex);}
             finally{busy=false;ControlsState();}
@@ -719,14 +818,14 @@ namespace VeloxEmu
         async Task Action(Dictionary<string,object> request,bool disassemble)
         {
             if(session==null||busy)return;busy=true;ControlsState();
-            try{await Task.Run(()=>session.Send(request));RecordInput(request);ShowState();if(disassemble)await Disassembly();}
+            try{await Task.Run(()=>session.Send(request));RecordInput(request);ShowState();await RobotInputs();if(disassemble)await Disassembly();}
             catch(Exception ex){Error(ex);}
             finally{busy=false;ControlsState();}
         }
         void RecordInput(Dictionary<string,object> r)
         { if((string)r["op"]=="pin"){diagram.Driven[Convert.ToInt32(r["pin"])]=(string)r["value"];diagram.Invalidate();} }
         async Task QueueInput(Dictionary<string,object> r)
-        {if(running){if(inputs.Count<128)inputs.Enqueue(r);else status.Text="Очередь входов заполнена.";}else await Action(r,false);}
+        {if(robotEnabled.Checked&&RobotReserved(r)){status.Text="Выводы полигона зарезервированы; отключите его перед загрузкой.";return;}if(running){if(inputs.Count<128)inputs.Enqueue(r);else status.Text="Очередь входов заполнена.";}else await Action(r,false);}
         async Task Continue()
         {
             if(session==null||busy||session.Terminal)return;busy=true;running=true;pauseRequested=false;ControlsState();
@@ -740,7 +839,7 @@ namespace VeloxEmu
                     await Task.Run(()=>session.Send(LiveSession.Request("run","count",chunk)));
                     ulong executed=LiveSession.U64(session.State,"instructions")-before;
                     remaining-=Math.Min(remaining,executed);
-                    ShowState();
+                    ShowState();await RobotInputs();
                     if(session.Reason!="InstructionLimit"||executed==0)break;
                     await Task.Delay(12);
                 }
@@ -757,6 +856,30 @@ namespace VeloxEmu
         {
             object stats;s.TryGetValue("gpio_stats",out stats);
             canvas.Observe(LiveSession.U64(s,"ticks"),(Dictionary<string,object>)s["pins"],stats as Dictionary<string,object>);
+            if(!robotEnabled.Checked||stats==null)return;
+            var all=(Dictionary<string,object>)stats;
+            object l,r;if(!all.TryGetValue("PC1",out l)||!all.TryGetValue("PC4",out r))return;
+            var left=GpioMeasurement.Read((Dictionary<string,object>)l);
+            var right=GpioMeasurement.Read((Dictionary<string,object>)r);
+            ulong now=LiveSession.U64(s,"ticks");
+            double dl,dr;
+            if(now>robotTicks&&RobotWorld.Duty(robotLeft,left,out dl)&&RobotWorld.Duty(robotRight,right,out dr))
+                robotView.World.Advance((double)(now-robotTicks)/(double)robotRate.Value,dl,dr);
+            robotLeft=left;robotRight=right;robotTicks=now;robotView.Invalidate();
+        }
+        static bool RobotReserved(Dictionary<string,object> r)
+        {
+            string op=(string)r["op"];
+            if(op=="adc"){int c=Convert.ToInt32(r["channel"]);return c==0||c==1||c==2||c==6;}
+            if(op=="pin"){int p=Convert.ToInt32(r["pin"]);return p==1||p==3||p==5||p==7;}
+            return false;
+        }
+        async Task RobotInputs()
+        {
+            if(!robotEnabled.Checked||session==null||session.Terminal)return;
+            int t=robotView.World.TemperatureCode,d=robotView.World.DistanceCode;
+            if(t!=sentTemp){await Task.Run(()=>session.Send(LiveSession.Request("adc","channel",0,"value",t)));sentTemp=t;}
+            if(d!=sentDistance){await Task.Run(()=>session.Send(LiveSession.Request("adc","channel",1,"value",d)));sentDistance=d;}
         }
         void ShowState()
         {

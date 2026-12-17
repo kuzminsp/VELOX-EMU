@@ -694,6 +694,44 @@ namespace VeloxEmu
             motor.Reset();Check(motor.Speed==0,"motor reset");
         }
 
+        static void Robot(string root)
+        {
+            Check(LabCanvas.AnalogChannel(1)==1&&LabCanvas.AnalogChannel(3)==0&&LabCanvas.AnalogChannel(7)==2&&LabCanvas.AnalogChannel(8)==5&&LabCanvas.AnalogChannel(5)==-1,"SOP8 analog mapping");
+            var world=new RobotWorld();
+            Check(Math.Abs(world.Distance-760)<1e-8&&Math.Abs(world.Temperature-18.8)<1e-8,"robot initial sensors");
+            world.Advance(1,0,0);Check(world.X==200&&world.Y==500,"stationary robot");
+            world.Advance(1,0.5,0.5);Check(Math.Abs(world.X-300)<1e-8&&Math.Abs(world.Y-500)<1e-8&&Math.Abs(world.Heading)<1e-8,"straight movement");
+            world.Advance(5,1,1);Check(world.Contact&&Math.Abs(world.X-960)<1e-8&&world.Distance<1e-8,"wall collision");
+            world.Reset();world.Advance(1,0.25,0.75);double angle=world.Heading;
+            Check(angle>0&&world.Y>500,"differential turn right");
+            world.Reset();world.Advance(1,0.75,0.25);Check(Math.Abs(world.Heading+angle)<1e-8&&world.Y<500,"differential turn left");
+            foreach(bool swap in new[]{false,true}){
+                world.Reset();
+                string image=Path.Combine(Runner.Home,swap?"ch32v003-robot-swap.bin":"ch32v003-robot-demo.bin");
+                using(var live=new LiveSession(image,root)){
+                    live.Send(LiveSession.Request("adc","channel",0,"value",world.TemperatureCode));
+                    live.Send(LiveSession.Request("adc","channel",1,"value",world.DistanceCode));
+                    live.Send(LiveSession.Request("run","count",1016));
+                    var stats=(Dictionary<string,object>)live.State["gpio_stats"];
+                    var l=GpioMeasurement.Read((Dictionary<string,object>)stats["PC1"]);
+                    var r=GpioMeasurement.Read((Dictionary<string,object>)stats["PC4"]);
+                    Check(l.Period==100&&r.Period==100&&l.Pulse==(ulong)(swap?75:25)&&r.Pulse==(ulong)(swap?25:75),"dual PWM from guest");
+                    Check(RegisterValue(live,"x10")==(ulong)world.TemperatureCode&&RegisterValue(live,"x11")==(ulong)world.DistanceCode,"two independent ADC samples from guest");
+                    live.Send(LiveSession.Request("run","count",1000));
+                    stats=(Dictionary<string,object>)live.State["gpio_stats"];
+                    double dl,dr;
+                    Check(RobotWorld.Duty(l,GpioMeasurement.Read((Dictionary<string,object>)stats["PC1"]),out dl)&&Math.Abs(dl-(swap?0.75:0.25))<1e-8,"left duty delta");
+                    Check(RobotWorld.Duty(r,GpioMeasurement.Read((Dictionary<string,object>)stats["PC4"]),out dr)&&Math.Abs(dr-(swap?0.25:0.75))<1e-8,"right duty delta");
+                    world.Advance(1,dl,dr);
+                    Check(swap?world.Heading<0:world.Heading>0,"guest PWM drives world orientation");
+                    live.Send(LiveSession.Request("adc","channel",0,"value",world.TemperatureCode));
+                    live.Send(LiveSession.Request("adc","channel",1,"value",world.DistanceCode));
+                    live.Send(LiveSession.Request("run","count",1000));
+                    Check(RegisterValue(live,"x10")==(ulong)world.TemperatureCode&&RegisterValue(live,"x11")==(ulong)world.DistanceCode,"world sensors return to guest without reset");
+                }
+            }
+        }
+
         public static void Run(string report)
         {
             string root = Path.Combine(Path.GetTempPath(), "VELOX test " + Guid.NewGuid().ToString("N"));
@@ -720,9 +758,12 @@ namespace VeloxEmu
                 Check(trace.End == 15 && trace.Signals[0].Changes[2].Value == "z" && trace.Signals[1].Changes[1].Value == "1010", "VCD parser");
                 Live(bin,root);
                 Pwm(root);
+                Robot(root);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var debug = new LiveWindow(bin)) { debug.PerformLayout(); }
+                using (var worldView = new RobotView { Size = new Size(700, 600) })
+                using (var worldBmp = new Bitmap(700,600)) { worldView.DrawToBitmap(worldBmp,new Rectangle(0,0,700,600)); }
                 using (var chip = new ChipDiagram { Size = new Size(800, 300) })
                 using (var chipBmp = new Bitmap(800, 300)) { chip.DrawToBitmap(chipBmp, new Rectangle(0,0,800,300)); }
                 using (var form = new MainWindow())
@@ -733,7 +774,7 @@ namespace VeloxEmu
                     using (var wave = new Waveform { Size = new Size(800, 300), Trace = trace, Selected = trace.Signals, From = 0, To = 15 })
                     using (var bmp = new Bitmap(800, 300)) { wave.DrawToBitmap(bmp, new Rectangle(0, 0, 800, 300)); }
                 }
-                File.WriteAllText(report, "PASS: batch execution, persistent step/continue/breakpoint, Flash/SRAM access, SRAM persistence, GPIO package inputs and output, MMIO word read, real guest ADC sample, actual BIN/HEX/ELF execution, continuous VCD, RV32/C decoding, WinForms construction and drawing.");
+                File.WriteAllText(report, "PASS: batch execution, persistent step/continue/breakpoint, Flash/SRAM access, SRAM persistence, GPIO package inputs and output, MMIO word read, real guest ADC sample, actual BIN/HEX/ELF execution, continuous VCD, RV32/C decoding, dual PWM + independent ADC + robot movement and sensor feedback, WinForms construction and drawing.");
             }
             finally { try { Directory.Delete(root, true); } catch (IOException) { } }
         }
