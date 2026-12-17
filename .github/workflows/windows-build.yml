@@ -199,6 +199,27 @@ jobs:
           Remove-Item dist/birth-passive,dist/birth-spontaneous -Recurse -Force
           Remove-Item dist/birth.json
 
+      - name: Verify acquired sensorimotor memory
+        shell: pwsh
+        run: |
+          $config=@{Firmware='thermobot/thermobot-associative.bin';Output='association-test';Instructions=500000;TicksPerSecond=100000;Obstacles=$false;Repeat=2;Trace=$false;ObserveThermobot=$true}
+          $config | ConvertTo-Json | Set-Content dist/association.json
+          & dist/VELOX-Experiment.exe dist/association.json
+          if ($LASTEXITCODE -ne 0) { throw "Association experiment failed" }
+          $r=Get-Content dist/association-test/summary.json -Raw | ConvertFrom-Json
+          if ($r.Count -ne 2) { throw "Missing trials" }
+          foreach ($trial in $r) {
+            $m=$trial.associations
+            if ($trial.instructions -ne 500000 -or $trial.observation.mode -ne 2 -or $m.samples -lt 20 -or $m.nonzero -lt 1 -or $m.occupied -lt 4) { throw "Guest did not acquire sensorimotor samples" }
+            $count=($m.bins | Measure-Object -Property count -Sum).Sum
+            $occupied=@($m.bins | Where-Object {$_.count -gt 0}).Count
+            if ($count -ne $m.samples -or $occupied -ne $m.occupied) { throw "Memory accounting mismatch" }
+          }
+          if (($r[0].associations | ConvertTo-Json -Depth 8 -Compress) -ne ($r[1].associations | ConvertTo-Json -Depth 8 -Compress)) { throw "Memory not repeatable" }
+          $r[0] | ConvertTo-Json -Depth 8 | Set-Content dist/THERMOBOT-MEMORY.json
+          Remove-Item dist/association-test -Recurse -Force
+          Remove-Item dist/association.json
+
       - name: Verify repeatable headless experiment
         shell: pwsh
         run: |

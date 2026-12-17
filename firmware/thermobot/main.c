@@ -4,8 +4,17 @@ typedef unsigned int u32;
 #ifndef SPONTANEOUS
 #define SPONTANEOUS 0
 #endif
+#ifndef ASSOCIATIVE
+#define ASSOCIATIVE 0
+#endif
+#if ASSOCIATIVE
+#include "memory.h"
+#endif
 struct observation {u32 magic,version,mode,epochs,input0,input1,comfort,output0,output1,rng;};
 __attribute__((section(".observation"))) volatile struct observation obs;
+#if ASSOCIATIVE
+__attribute__((section(".association"))) volatile struct sensor_memory memory;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -28,11 +37,22 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=1;obs.mode=SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=ASSOCIATIVE?2:1;obs.mode=ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
+#if ASSOCIATIVE
+    memory_reset(&memory);
+    u32 previous0=0,previous1=0,previous_comfort=0;
+#endif
     for(;;){
-        obs.input0=sample(0);obs.input1=sample(1);
-        obs.comfort=comfort(obs.input0);
+        u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
+#if ASSOCIATIVE
+        // Outputs still describe the preceding interval. Observe before choosing new ones.
+        if(obs.epochs)memory_observe(&memory,obs.output0,obs.output1,
+            (int)current0-(int)previous0,(int)current1-(int)previous1,
+            (int)current_comfort-(int)previous_comfort);
+        previous0=current0;previous1=current1;previous_comfort=current_comfort;
+#endif
+        obs.input0=current0;obs.input1=current1;obs.comfort=current_comfort;
 #if SPONTANEOUS
         obs.rng=random_word(obs.rng);
         obs.output0=obs.rng&15u;obs.output1=(obs.rng>>8)&15u;

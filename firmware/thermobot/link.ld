@@ -6,6 +6,7 @@ MEMORY {
 SECTIONS {
  .text : { KEEP(*(.text.start)) *(.text*) *(.rodata*) } > FLASH
  .observation (NOLOAD) : { KEEP(*(.observation)) } > RAM
+ .association (NOLOAD) : { KEEP(*(.association)) } > RAM
  .data : { *(.data*) *(.sdata*) } > RAM AT> FLASH
  .bss (NOLOAD) : { *(.bss*) *(.sbss*) *(COMMON) } > RAM
  __stack_top = ORIGIN(RAM) + LENGTH(RAM);
@@ -13,5 +14,8 @@ SECTIONS {
  ASSERT(SIZEOF(.bss) == 0, "startup does not clear bss")
  ASSERT(SIZEOF(.observation) == 40, "observer layout changed")
  ASSERT(ADDR(.observation) == ORIGIN(RAM), "observer address changed")
+ ASSERT(SIZEOF(.association) == 0 || SIZEOF(.association) == 268, "association layout changed")
+ ASSERT(ADDR(.association) == ORIGIN(RAM) + 40, "association address changed")
+ ASSERT(SIZEOF(.observation) + SIZEOF(.association) <= 1024, "insufficient stack reserve")
  /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }

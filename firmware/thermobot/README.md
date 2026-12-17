@@ -14,3 +14,6 @@ The startup intentionally has no data/bss initialization; linker asserts both
 are empty, and the guest initializes its observation record.
 Fixed guest RNG seed is separate from environmental seed.
 Software PWM is instruction-timed, not calibrated to real time or linear duty.
+
+## 0.7.0: associative memory
+Third firmware `thermobot-associative` retains spontaneous output selection and learns statistics only. On each cycle after the first, it attributes sensor and comfort deltas to the preceding output pair, quantized into 4x4 bins. Each bin holds count and three signed sums. At count 255 the statistics halve to avoid unbounded growth. This is a coarse marginal association, not proof of causality or a state-conditioned model. No memory-derived decisions yet. Version 2 observation retains the 40-byte prefix, followed by a 268-byte memory record. Reset clears memory; no persistence between lives. Host observation reads these records after execution, without influencing the policy. Instruction overhead can change physical timing; comparison at equal instruction budgets is not necessarily equal epoch count.
