@@ -250,14 +250,14 @@ namespace VeloxEmu
             base.OnPaint(e);
             var g = e.Graphics;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            float w = Width, h = Height, bodyW = Math.Min(w * .30f, 210), bodyH = Math.Min(h * .79f, 290);
+            float w = Width, h = Height, bodyW = Math.Min(w * .40f, 210), bodyH = Math.Min(h * .79f, 290);
             if (bodyW < 30 || bodyH < 70) return;
             float left = (w - bodyW) / 2, top = (h - bodyH) / 2, right = left + bodyW;
             using (var body = new SolidBrush(Color.FromArgb(47, 62, 78)))
             using (var text = new SolidBrush(Color.FromArgb(220, 234, 246)))
             using (var edge = new Pen(Color.FromArgb(114, 139, 163), 2))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-            using (var chipfont = new Font("Segoe UI", 13, FontStyle.Bold))
+            using (var chipfont = new Font("Segoe UI", w<400?10:13, FontStyle.Bold))
             using (var pinFont = new Font("Consolas", 9))
             {
                 g.FillRectangle(body, left, top, bodyW, bodyH); g.DrawRectangle(edge, left, top, bodyW, bodyH);
@@ -304,6 +304,39 @@ namespace VeloxEmu
         public int Pin {get;set;}
         public int Value {get;set;}
     }
+    // Functional models are independent of WinForms and use simulated ticks.
+    interface ILabModel
+    {
+        void Reset();
+        void Advance(ulong ticks,string level);
+        string Status {get;}
+    }
+    sealed class MotorModel : ILabModel
+    {
+        // Normalized speed; ideal unidirectional motor and driver.
+        // Nominal time constant is expressed in emulator ticks, not wall time.
+        public double Speed {get;private set;}
+        public void Reset(){Speed=0;}
+        public void Advance(ulong ticks,string level)
+        {
+            double target=level=="1"?1.0:0.0;
+            Speed=target+(Speed-target)*Math.Exp(-(double)ticks/4800000.0);
+        }
+        public string Status {get{return "Скорость: "+(Speed*100).ToString("F1")+"%";}}
+    }
+    sealed class SampledSignalModel : ILabModel
+    {
+        ulong high,known,unknown,edges;
+        string previous="z";
+        public void Reset(){high=known=unknown=edges=0;previous="z";}
+        public void Advance(ulong ticks,string level)
+        {
+            if(level=="0"||level=="1"){known+=ticks;if(level=="1")high+=ticks;}else unknown+=ticks;
+            if((previous=="0"||previous=="1")&&(level=="0"||level=="1")&&previous!=level)edges++;
+            previous=level;
+        }
+        public string Status {get{return "Оценка HIGH: "+(known==0?"—":(100.0*high/known).ToString("F1")+"%")+"\nПереходы: "+edges+"; Z/X: "+unknown;}}
+    }
     sealed class LabDocument
     {
         public int Version {get;set;}
@@ -317,6 +350,9 @@ namespace VeloxEmu
         readonly List<LabPart> parts=new List<LabPart>();
         readonly Dictionary<LabPart,Panel> views=new Dictionary<LabPart,Panel>();
         readonly Dictionary<LabPart,Label> indicators=new Dictionary<LabPart,Label>();
+        readonly Dictionary<LabPart,ILabModel> models=new Dictionary<LabPart,ILabModel>();
+        ulong lastTicks;
+        bool observed;
         readonly List<Control> topologyControls=new List<Control>(), inputControls=new List<Control>();
         Dictionary<string,object> levels;
         Dictionary<int,string> drives=new Dictionary<int,string>();
@@ -336,7 +372,7 @@ namespace VeloxEmu
             Add("button",740,260,6,0);
             UpdateState(false,null,new Dictionary<int,string>(),false);
         }
-        static bool Source(LabPart p){return p.Kind!="led";}
+        static bool Source(LabPart p){return p.Kind=="button"||Analog(p); }
         static bool Analog(LabPart p){return p.Kind=="temperature"||p.Kind=="pot";}
         static int[] Allowed(LabPart p){return Analog(p)?new[]{0,3}:new[]{0,1,3,5,6,7,8};}
         static string PinName(int pin)
@@ -356,7 +392,7 @@ namespace VeloxEmu
         {
             var p=new LabPart{Kind=kind,X=x,Y=y,Pin=pin,Value=value};
             parts.Add(p);
-            string title=kind=="temperature"?"Термодатчик":kind=="pot"?"Потенциометр":kind=="led"?"Светодиод":"Кнопка";
+            string title=kind=="temperature"?"Термодатчик":kind=="pot"?"Потенциометр":kind=="led"?"Светодиод":kind=="motor"?"DC двигатель":kind=="meter"?"Сигнал (оценка)":"Кнопка";
             var panel=Module(title,new Point(x+AutoScrollPosition.X,y+AutoScrollPosition.Y),205,155);
             views[p]=panel;
             var select=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180};
@@ -376,12 +412,13 @@ namespace VeloxEmu
             var remove=new Button{Text="Удалить",AutoSize=true};Place(panel,remove,115,118);topologyControls.Add(remove);
             remove.Click+=delegate{
                 if(active)return;
-                parts.Remove(p);views.Remove(p);indicators.Remove(p);
+                parts.Remove(p);views.Remove(p);indicators.Remove(p);models.Remove(p);
                 topologyControls.RemoveAll(c=>c.Parent==panel);inputControls.RemoveAll(c=>c.Parent==panel);
                 Controls.Remove(panel);panel.Dispose();Invalidate();
             };
             var label=new Label{AutoSize=true};Place(panel,label,10,65);indicators[p]=label;
-            if(kind=="led"){label.Font=new Font("Segoe UI",12,FontStyle.Bold);}
+            if(kind=="motor"||kind=="meter"){models[p]=kind=="motor"?(ILabModel)new MotorModel():new SampledSignalModel();}
+            else if(kind=="led"){label.Font=new Font("Segoe UI",12,FontStyle.Bold);}
             else if(Analog(p))
             {
                 var number=new NumericUpDown{Minimum=0,Maximum=kind=="temperature"?50:1023,DecimalPlaces=kind=="temperature"?1:0,Increment=kind=="temperature"?0.5M:1M,Value=kind=="temperature"?value/10M:value,Width=90};
@@ -418,17 +455,27 @@ namespace VeloxEmu
             if(vals.Contains("x")||(vals.Contains("0")&&vals.Contains("1")))return "x";
             return vals.Contains("1")?"1":vals.Contains("0")?"0":"z";
         }
+        public bool HasModels {get{return models.Any(kv=>kv.Key.Pin!=0);}}
+        public void ResetModels(){foreach(var model in models.Values)model.Reset();lastTicks=0;observed=false;}
+        public void Observe(ulong ticks,Dictionary<string,object> pins)
+        {
+            if(!observed||ticks<lastTicks){ResetModels();lastTicks=ticks;levels=pins;observed=true;return;}
+            ulong delta=ticks-lastTicks;
+            // Zero-order hold over the preceding simulation interval.
+            if(delta>0)foreach(var kv in models)if(kv.Key.Pin!=0)kv.Value.Advance(delta,Level(kv.Key.Pin));
+            lastTicks=ticks;levels=pins;
+        }
         static Color WireColor(string v){return v=="1"?Color.LimeGreen:v=="0"?Color.DeepSkyBlue:v=="x"?Color.OrangeRed:Color.Gray;}
         public void UpdateState(bool enabled,Dictionary<string,object> pins,Dictionary<int,string> external,bool sessionActive)
         {
-            ready=enabled;active=sessionActive;levels=pins;drives=external;
+            ready=enabled;active=sessionActive;drives=external;if(!sessionActive)levels=null;
             var drawing=(ChipDiagram)chip.Tag;drawing.Levels=pins;drawing.Driven.Clear();foreach(var kv in external)drawing.Driven[kv.Key]=kv.Value;drawing.Invalidate();
             foreach(var c in topologyControls)c.Enabled=!active;
             foreach(var c in inputControls){var p=parts.FirstOrDefault(q=>views[q]==c.Parent);c.Enabled=ready&&p!=null&&p.Pin!=0;}
             foreach(var p in parts)
             {
                 var label=indicators[p];string v=Level(p.Pin);
-                label.Text=p.Pin==0?"Нет соединения":p.Kind=="led"?"● LED: "+v.ToUpperInvariant():p.Kind=="button"?"Драйвер: "+Drive(p.Pin).ToUpperInvariant():"ADC0 / PA2";
+                label.Text=p.Pin==0?"Нет соединения":models.ContainsKey(p)?models[p].Status:p.Kind=="led"?"● LED: "+v.ToUpperInvariant():p.Kind=="button"?"Драйвер: "+Drive(p.Pin).ToUpperInvariant():"ADC0 / PA2";
                 label.ForeColor=p.Kind=="led"&&v=="1"?Color.Green:v=="x"?Color.Red:Color.DimGray;
             }
             Invalidate();
@@ -460,11 +507,11 @@ namespace VeloxEmu
             var d=new JavaScriptSerializer().Deserialize<LabDocument>(File.ReadAllText(path));
             if(d==null||d.Version!=2||d.Parts==null||d.Parts.Count>24||!Valid(d.ChipX)||!Valid(d.ChipY))throw new InvalidDataException("Нужен стенд формата 2.");
             foreach(var p in d.Parts)
-                if(p==null||!new[]{"temperature","pot","led","button"}.Contains(p.Kind)||!Valid(p.X)||!Valid(p.Y)||!Allowed(p).Contains(p.Pin)||p.Value<0||p.Value>(p.Kind=="temperature"?500:p.Kind=="pot"?1023:0))
+                if(p==null||!new[]{"temperature","pot","led","button","motor","meter"}.Contains(p.Kind)||!Valid(p.X)||!Valid(p.Y)||!Allowed(p).Contains(p.Pin)||p.Value<0||p.Value>(p.Kind=="temperature"?500:p.Kind=="pot"?1023:0))
                     throw new InvalidDataException("Некорректный компонент.");
             if(d.Parts.Where(p=>Source(p)&&p.Pin!=0).GroupBy(p=>p.Pin).Any(g=>g.Count()>1))throw new InvalidDataException("Конфликт источников.");
             foreach(var panel in views.Values){Controls.Remove(panel);panel.Dispose();}
-            parts.Clear();views.Clear();indicators.Clear();topologyControls.Clear();inputControls.Clear();
+            parts.Clear();views.Clear();indicators.Clear();models.Clear();ResetModels();topologyControls.Clear();inputControls.Clear();
             AutoScrollPosition=Point.Empty;chip.Location=new Point(d.ChipX,d.ChipY);
             foreach(var p in d.Parts)Add(p.Kind,p.X,p.Y,p.Pin,p.Value);
             UpdateState(false,null,drives,false);
@@ -482,6 +529,7 @@ namespace VeloxEmu
         readonly DataGridView regs = Grid("Регистр", "HEX", "DEC"), code = Grid("Адрес", "Код", "Инструкция", "BP"), mmio = Grid("Регистр", "Адрес", "Значение");
         readonly RichTextBox memory = new RichTextBox(), uart = new RichTextBox();
         readonly ChipDiagram diagram = new ChipDiagram();
+        readonly LabCanvas canvas = new LabCanvas();
         readonly Waveform waveform = new Waveform();
         readonly CheckedListBox signals = new CheckedListBox();
         readonly Queue<Dictionary<string, object>> inputs = new Queue<Dictionary<string, object>>();
@@ -491,7 +539,7 @@ namespace VeloxEmu
         bool busy, running, pauseRequested;
         public LiveWindow(string initial)
         {
-            Text = "VELOX-EMU 0.5-dev | Живая отладка CH32V003J4M6";
+            Text = "VELOX-EMU 0.5.1-dev | Живая отладка CH32V003J4M6";
             Width = 1230; Height = 825; MinimumSize = new Size(900, 690); StartPosition = FormStartPosition.CenterParent;
             Font = new Font("Segoe UI", 10F); BackColor = Color.FromArgb(242, 245, 248);
             var root = new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(10), ColumnCount=1, RowCount=4 };
@@ -567,14 +615,14 @@ namespace VeloxEmu
             SetupText(uart);uartTab.Controls.Add(uart);
             var labTab=new TabPage("Лаборатория");
             tabs.TabPages.Add(labTab);
-            var canvas=new LabCanvas();
+            
             labTab.Controls.Add(canvas);
             var toolbar=Flow();toolbar.Dock=DockStyle.Top;toolbar.Height=43;labTab.Controls.Add(toolbar);toolbar.BringToFront();
             var save=B("Сохранить",110);var open=B("Открыть стенд",140);
-            var palette=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=130};palette.Items.AddRange(new object[]{"Термодатчик","Потенциометр","Светодиод","Кнопка"});palette.SelectedIndex=2;
+            var palette=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=130};palette.Items.AddRange(new object[]{"Термодатчик","Потенциометр","Светодиод","Кнопка","DC двигатель","Сигнал (оценка)"});palette.SelectedIndex=2;
             var addPart=B("Добавить",95);
             toolbar.Controls.AddRange(new Control[]{save,open,palette,addPart,L("Монтаж: закройте сессию.")});
-            addPart.Click+=delegate{canvas.AddPart(new[]{"temperature","pot","led","button"}[palette.SelectedIndex]);};
+            addPart.Click+=delegate{canvas.AddPart(new[]{"temperature","pot","led","button","motor","meter"}[palette.SelectedIndex]);};
             canvas.Input=async delegate(Dictionary<string,object> request){await QueueInput(request);};
             save.Click+=delegate{try{using(var d=new SaveFileDialog{Filter="Стенд JSON|*.json",DefaultExt="json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.SaveLayout(d.FileName);}catch(Exception ex){Error(ex);}};
             open.Click+=delegate{try{using(var d=new OpenFileDialog{Filter="Стенд JSON|*.json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.LoadLayout(d.FileName);}catch(Exception ex){Error(ex);}};
@@ -619,7 +667,7 @@ namespace VeloxEmu
             drivePin.Enabled=setAdc.Enabled=idle||running;refreshTrace.Enabled=idle;output.Enabled=ready;
         }
         void Error(Exception e){status.Text="Ошибка: "+e.Message;}
-        void EndSession(){if(session!=null){session.Dispose();session=null;}prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
+        void EndSession(){if(session!=null){session.Dispose();session=null;}canvas.ResetModels();prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
         async Task LoadFirmware()
         {
             if(busy)return;string image=path.Text.Trim();EndSession();busy=true;ControlsState();status.Text="Загрузка…";
@@ -651,8 +699,8 @@ namespace VeloxEmu
             {
                 while(remaining>0&&!pauseRequested&&!session.Terminal)
                 {
-                    while(inputs.Count>0){var r=inputs.Dequeue();await Task.Run(()=>session.Send(r));RecordInput(r);}
-                    ulong before=LiveSession.U64(session.State,"instructions"), chunk=Math.Min(remaining,1000);
+                    while(inputs.Count>0){var r=inputs.Dequeue();await Task.Run(()=>session.Send(r));RecordInput(r);canvas.Observe(LiveSession.U64(session.State,"ticks"),(Dictionary<string,object>)session.State["pins"]);}
+                    ulong before=LiveSession.U64(session.State,"instructions"), chunk=Math.Min(remaining,canvas.HasModels?64UL:1000UL);
                     await Task.Run(()=>session.Send(LiveSession.Request("run","count",chunk)));
                     ulong executed=LiveSession.U64(session.State,"instructions")-before;
                     remaining-=Math.Min(remaining,executed);
@@ -660,7 +708,7 @@ namespace VeloxEmu
                     if(session.Reason!="InstructionLimit"||executed==0)break;
                     await Task.Delay(12);
                 }
-                while(inputs.Count>0){var r=inputs.Dequeue();await Task.Run(()=>session.Send(r));RecordInput(r);}
+                while(inputs.Count>0){var r=inputs.Dequeue();await Task.Run(()=>session.Send(r));RecordInput(r);canvas.Observe(LiveSession.U64(session.State,"ticks"),(Dictionary<string,object>)session.State["pins"]);}
                 ShowState();await Disassembly();
                 if(pauseRequested)status.Text+="  |  Пауза";
                 else if(remaining==0)status.Text+="  |  Лимит достигнут";
@@ -682,7 +730,7 @@ namespace VeloxEmu
                 else{regs.Rows[i].Cells[0].Value=r.Name;regs.Rows[i].Cells[1].Value=r.Hex;regs.Rows[i].Cells[2].Value=r.Value;}
                 ulong previous;regs.Rows[i].DefaultCellStyle.BackColor=prior.TryGetValue(r.Name,out previous)&&previous!=r.Value?Color.FromArgb(255,234,167):Color.White;prior[r.Name]=r.Value;
             }
-            diagram.Levels=(Dictionary<string,object>)s["pins"];diagram.Invalidate();
+            diagram.Levels=(Dictionary<string,object>)s["pins"];canvas.Observe(LiveSession.U64(s,"ticks"),diagram.Levels);diagram.Invalidate();
             byte[] bytes=LiveSession.Unhex(LiveSession.Str(s,"uart_hex"));uart.Text="UART: "+s["uart_total"]+" байт (последние 4096)\n\n"+Encoding.UTF8.GetString(bytes)+"\n\nHEX: "+BitConverter.ToString(bytes).Replace("-"," ");
         }
         async Task Disassembly()
