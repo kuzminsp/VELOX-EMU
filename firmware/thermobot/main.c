@@ -28,6 +28,12 @@ typedef unsigned int u32;
 #ifndef TD_MODE
 #define TD_MODE 0
 #endif
+#ifndef AVOID
+#define AVOID 0
+#endif
+#ifndef AVOID_MODE
+#define AVOID_MODE 0
+#endif
 #if ASSOCIATIVE
 #include "memory.h"
 #endif
@@ -43,6 +49,9 @@ typedef unsigned int u32;
 #if TD
 #include "td.h"
 #endif
+#if AVOID
+#include "avoid.h"
+#endif
 struct observation {u32 magic,version,mode,epochs,input0,input1,comfort,output0,output1,rng;};
 __attribute__((section(".observation"))) volatile struct observation obs;
 #if ASSOCIATIVE
@@ -52,13 +61,20 @@ __attribute__((section(".association"))) volatile struct sensor_memory memory;
 __attribute__((section(".prediction"))) volatile struct prediction_report prediction;
 #endif
 #if POLICY
+#if AVOID
+__attribute__((section(".avoid_policy"))) volatile struct policy_report policy;
+#else
 __attribute__((section(".policy"))) volatile struct policy_report policy;
+#endif
 #endif
 #if CONTEXTUAL
 __attribute__((section(".context"))) volatile struct context_memory context;
 #endif
 #if TD
 __attribute__((section(".td"))) volatile struct td_memory td;
+#endif
+#if AVOID
+__attribute__((section(".avoid_memory"))) volatile struct avoid_memory avoid;
 #endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
@@ -82,7 +98,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -104,6 +120,10 @@ void main(void){
     td_reset(&td);
     u32 previous_state=0,previous_action=0;
 #endif
+#if AVOID
+    avoid_reset(&avoid);
+    u32 avoid_previous0=0,avoid_previous1=0,avoid_previous_state=0,avoid_previous_action=0;
+#endif
     for(;;){
         u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
 #if CONTEXTUAL
@@ -119,6 +139,14 @@ void main(void){
         u32 state=td_state(current0,td_delta);
         if(obs.epochs)td_update(&td,previous_state,previous_action,state,
             td_reward(previous0,current0),obs.mode!=10);
+#endif
+#if AVOID
+        int avoid_delta=obs.epochs?(int)current0-(int)avoid_previous0:0;
+        u32 state=avoid_state(current0,avoid_delta,current1);
+        if(obs.epochs)avoid_update(&avoid,avoid_previous_state,avoid_previous_action,state,
+            td_reward(avoid_previous0,current0),proximity_reward(avoid_previous1,current1),
+            current1<AVOID_NEAR,obs.mode!=13);
+        avoid_previous0=current0;avoid_previous1=current1;
 #endif
 #if ASSOCIATIVE
         // Outputs still describe the preceding interval. Observe before choosing new ones.
@@ -139,7 +167,11 @@ void main(void){
 #if POLICY
         // Both control and adaptive images compute the same candidates.
         // Only adaptive mode is allowed to act on the learned prediction.
-#if TD
+#if AVOID
+        struct choice chosen=avoid_choose(&avoid,state,obs.rng,obs.mode!=12);
+        avoid_previous_state=state;avoid_previous_action=chosen.selected;
+        avoid.last_state=state;avoid.last_action=chosen.selected;
+#elif TD
         struct choice chosen=td_choose(&td,state,obs.rng,obs.mode!=9);
         previous_state=state;previous_action=chosen.selected;
         td.last_state=state;td.last_action=chosen.selected;

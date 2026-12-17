@@ -93,3 +93,23 @@ mutually exclusive): eight 32-bit telemetry words, 144 signed 16-bit Q values,
 144 saturating byte visit counts. 932 bytes total static RAM, 1116 stack
 reserve. Counters are non-atomic at arbitrary stops. Paired tests compare
 random, immediate and delayed within the same 30s simulated budgets.
+
+## 0.8.3: proximity as a second innate discomfort
+Version 7 modes 12 (avoid-control), 13 (avoid-thermal), 14 (avoid-balanced).
+All use 18 observable states (previous nine thermal/trend states x range
+near/far), 16 motor pairs, alpha=1/4, gamma=7/8 and 25% exploration.
+Front ADC below 154 (~150 mm in the current virtual sensor) defines risk
+max(0,154-range). Secondary reward in Q4 units is
+2*(previous risk-current risk)-current risk/4 (integer truncation).
+Thermal-only excludes this reward although it observes range and records both
+components. Balanced adds it. Random uses the combined reward only for
+diagnostics; action selection remains random. No contact flag or pose given
+to guest; no prescribed obstacle maneuver. A single front sensor cannot
+guarantee collision avoidance, especially during turning.
+Compact memory: version 7 retains only the 40-byte observation prefix,
+68-byte policy report at 0x20000028, and 656-byte learning record at 0x2000006c
+(44-byte counters, 288 signed int16 Q values, 18 uint16 visited masks).
+Historical diagnostic tables are omitted for these modes; old binaries and
+observation layouts are preserved. Static RAM 764 bytes, stack reserve 1284.
+Reward weights and cutoff are experimental design choices, not calibrated
+hardware safety parameters. Report contact time independently on the host.

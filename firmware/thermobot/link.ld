@@ -11,6 +11,8 @@ SECTIONS {
  .policy (NOLOAD) : { KEEP(*(.policy)) } > RAM
  .context (NOLOAD) : { KEEP(*(.context)) } > RAM
  .td (NOLOAD) : { KEEP(*(.td)) } > RAM
+ .avoid_policy (NOLOAD) : { KEEP(*(.avoid_policy)) } > RAM
+ .avoid_memory (NOLOAD) : { KEEP(*(.avoid_memory)) } > RAM
  .data : { *(.data*) *(.sdata*) } > RAM AT> FLASH
  .bss (NOLOAD) : { *(.bss*) *(.sbss*) *(COMMON) } > RAM
  __stack_top = ORIGIN(RAM) + LENGTH(RAM);
@@ -28,6 +30,10 @@ SECTIONS {
  ASSERT(SIZEOF(.context) == 0 || ADDR(.context) == ORIGIN(RAM) + 468, "context address changed")
  ASSERT(SIZEOF(.td) == 0 || SIZEOF(.td) == 464, "TD layout changed")
  ASSERT(SIZEOF(.td) == 0 || ADDR(.td) == ORIGIN(RAM) + 468, "TD address changed")
- ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) + SIZEOF(.td) <= 1024, "insufficient stack reserve")
+ ASSERT(SIZEOF(.avoid_policy) == 0 || SIZEOF(.avoid_policy) == 68, "avoid policy layout changed")
+ ASSERT(SIZEOF(.avoid_policy) == 0 || ADDR(.avoid_policy) == ORIGIN(RAM) + 40, "avoid policy address changed")
+ ASSERT(SIZEOF(.avoid_memory) == 0 || SIZEOF(.avoid_memory) == 656, "avoid memory layout changed")
+ ASSERT(SIZEOF(.avoid_memory) == 0 || ADDR(.avoid_memory) == ORIGIN(RAM) + 108, "avoid memory address changed")
+ ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) + SIZEOF(.td) + SIZEOF(.avoid_policy) + SIZEOF(.avoid_memory) <= 1024, "insufficient stack reserve")
  /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }
