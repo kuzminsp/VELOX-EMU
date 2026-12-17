@@ -66,6 +66,38 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-targets --locked
 
+      - name: Check source layout
+        run: ./scripts/check-source-layout.sh
+
+      - name: Check radio provenance and inventory
+        run: |
+          ./scripts/check-radio-sources.py
+          ./scripts/check-radio-power-transition-contract.py
+
+      - name: Check C6 RF register and error references
+        run: ./scripts/check-c6-rf-register-reference.py
+
+      - name: Check C6 custom radio driver contract
+        run: ./scripts/check-c6-custom-driver-contract.py
+
+      - name: Check package manifests
+        run: cargo package --workspace --locked --allow-dirty --no-verify --list >/dev/null
+
+      - name: Check generated capability matrix
+        run: |
+          cargo build --locked -p remu-cli
+          scripts/check-capability-matrix.sh
+
+  web:
+    name: Browser WASI and dependency security
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust toolchain
+        run: rustup target add wasm32-wasip2
+
       - name: Build WASI browser component
         run: cargo build --release -p remu-web --target wasm32-wasip2 --locked
 
@@ -91,28 +123,6 @@ jobs:
       - name: Build browser bundle
         working-directory: web
         run: npm run transpile && npm run build:site
-
-      - name: Check source layout
-        run: ./scripts/check-source-layout.sh
-
-      - name: Check radio provenance and inventory
-        run: |
-          ./scripts/check-radio-sources.py
-          ./scripts/check-radio-power-transition-contract.py
-
-      - name: Check C6 RF register and error references
-        run: ./scripts/check-c6-rf-register-reference.py
-
-      - name: Check C6 custom radio driver contract
-        run: ./scripts/check-c6-custom-driver-contract.py
-
-      - name: Check package manifests
-        run: cargo package --workspace --locked --allow-dirty --no-verify --list >/dev/null
-
-      - name: Check generated capability matrix
-        run: |
-          cargo build --locked -p remu-cli
-          scripts/check-capability-matrix.sh
 
   machine-smoke:
     name: ${{ matrix.name }}
