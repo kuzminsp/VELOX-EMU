@@ -569,7 +569,7 @@ namespace VeloxEmu
         bool busy, running, pauseRequested;
         public LiveWindow(string initial)
         {
-            Text = "VELOX-EMU 0.5.2-dev | Живая отладка CH32V003J4M6";
+            Text = "VELOX-EMU " + Runner.Version + " | Живая отладка CH32V003J4M6";
             Width = 1230; Height = 825; MinimumSize = new Size(900, 690); StartPosition = FormStartPosition.CenterParent;
             Font = new Font("Segoe UI", 10F); BackColor = Color.FromArgb(242, 245, 248);
             var root = new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(10), ColumnCount=1, RowCount=4 };
