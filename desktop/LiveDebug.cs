@@ -294,6 +294,81 @@ namespace VeloxEmu
         }
     }
 
+    // Functional modules: signal paths, not electrical circuit simulation.
+    sealed class LabCanvas : Panel
+    {
+        readonly Panel[] modules=new Panel[4];
+        readonly Label led=new Label(), buttonState=new Label();
+        readonly NumericUpDown temp=new NumericUpDown{Minimum=0,Maximum=50,DecimalPlaces=1,Increment=0.5M,Value=24,Width=90};
+        readonly TrackBar pot=new TrackBar{Minimum=0,Maximum=1023,Value=512,TickFrequency=256,Width=155};
+        readonly Label potCode=new Label{AutoSize=true,Text="512"};
+        readonly Button applyTemp=new Button{Text="Подать ADC",AutoSize=true},applyPot=new Button{Text="Подать ADC",AutoSize=true},toggle=new Button{Text="0 / 1",AutoSize=true},release=new Button{Text="Z",AutoSize=true};
+        readonly Point[] defaults={new Point(310,40),new Point(35,40),new Point(35,270),new Point(630,180)};
+        Dictionary<string,object> levels;
+        string driven="z";
+        bool ready;
+        public Func<Dictionary<string,object>,Task> Input;
+        public LabCanvas()
+        {
+            Dock=DockStyle.Fill;AutoScroll=true;AutoScrollMinSize=new Size(850,510);DoubleBuffered=true;BackColor=Color.FromArgb(24,36,48);
+            modules[0]=Module("CH32V003J4M6",0,200,230);
+            modules[1]=Module("Термодатчик · PA2",1,200,130);
+            modules[2]=Module("Потенциометр · PA2",2,200,150);
+            modules[3]=Module("GPIO · PC1 / PC2",3,200,170);
+            var chip=new Label{Text="SOP-8\n\n1 PA1/PD6     PD1/4/5 8\n2 VSS                 PC4 7\n3 PA2                 PC2 6\n4 VDD                 PC1 5",AutoSize=true,Font=new Font("Consolas",9),Location=new Point(8,38)};
+            modules[0].Controls.Add(chip);
+            Place(modules[1],temp,12,40);Place(modules[1],applyTemp,12,78);
+            Place(modules[2],pot,10,35);Place(modules[2],potCode,12,80);Place(modules[2],applyPot,65,78);
+            led.AutoSize=true;led.Text="● LED: Z";Place(modules[3],led,12,40);
+            buttonState.AutoSize=true;Place(modules[3],buttonState,12,75);Place(modules[3],toggle,12,105);Place(modules[3],release,105,105);
+            pot.ValueChanged+=delegate{potCode.Text=pot.Value.ToString();};
+            applyTemp.Click+=async delegate{await Send(LiveSession.Request("adc","channel",0,"value",(int)Math.Round(temp.Value*1023M/50M)));};
+            applyPot.Click+=async delegate{await Send(LiveSession.Request("adc","channel",0,"value",pot.Value));};
+            toggle.Click+=async delegate{await Send(LiveSession.Request("pin","pin",6,"value",driven=="1"?"0":"1"));};
+            release.Click+=async delegate{await Send(LiveSession.Request("pin","pin",6,"value","z"));};
+            UpdateState(false,null,new Dictionary<int,string>());
+        }
+        async Task Send(Dictionary<string,object> r){if(ready&&Input!=null)await Input(r);}
+        static void Place(Panel p,Control c,int x,int y){c.Location=new Point(x,y);p.Controls.Add(c);}
+        Panel Module(string title,int index,int width,int height)
+        {
+            var p=new Panel{Size=new Size(width,height),Location=defaults[index],BackColor=Color.FromArgb(238,242,246),BorderStyle=BorderStyle.FixedSingle};
+            var header=new Label{Text=title,Dock=DockStyle.Top,Height=30,BackColor=Color.FromArgb(63,86,108),ForeColor=Color.White,TextAlign=ContentAlignment.MiddleCenter,Cursor=Cursors.SizeAll};
+            p.Controls.Add(header);Controls.Add(p);Point start=Point.Empty;
+            header.MouseDown+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left){start=e.Location;header.Capture=true;}};
+            header.MouseMove+=delegate(object sender,MouseEventArgs e){if(header.Capture&&e.Button==MouseButtons.Left){p.Location=new Point(Math.Max(AutoScrollPosition.X,p.Left+e.X-start.X),Math.Max(AutoScrollPosition.Y,p.Top+e.Y-start.Y));Invalidate();}};
+            header.MouseUp+=delegate{header.Capture=false;};return p;
+        }
+        string Level(string pad){object v;return levels!=null&&levels.TryGetValue(pad,out v)?Convert.ToString(v).ToLowerInvariant():"z";}
+        static Color WireColor(string v){return v=="1"?Color.LimeGreen:v=="0"?Color.DeepSkyBlue:v=="x"?Color.OrangeRed:Color.Gray;}
+        public void UpdateState(bool enabled,Dictionary<string,object> pins,Dictionary<int,string> drives)
+        {
+            ready=enabled;levels=pins;string d;driven=pins!=null&&drives.TryGetValue(6,out d)?d:"z";
+            applyTemp.Enabled=applyPot.Enabled=toggle.Enabled=release.Enabled=ready;
+            string v=Level("PC1");led.Text="● LED PC1: "+v.ToUpperInvariant();led.ForeColor=v=="1"?Color.Green:Color.DimGray;
+            buttonState.Text="Драйвер PC2: "+driven.ToUpperInvariant();Invalidate();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);var chip=modules[0];if(chip==null)return;
+            if(modules[1]!=null)Wire(e.Graphics,new Point(modules[1].Right,modules[1].Top+65),new Point(chip.Left,chip.Top+125),Color.Goldenrod);
+            if(modules[2]!=null)Wire(e.Graphics,new Point(modules[2].Right,modules[2].Top+65),new Point(chip.Left,chip.Top+125),Color.Goldenrod);
+            if(modules[3]!=null){Wire(e.Graphics,new Point(chip.Right,chip.Top+155),new Point(modules[3].Left,modules[3].Top+48),WireColor(Level("PC1")));Wire(e.Graphics,new Point(chip.Right,chip.Top+125),new Point(modules[3].Left,modules[3].Top+80),WireColor(Level("PC2")));}
+        }
+        static void Wire(Graphics g,Point a,Point b,Color color){using(var pen=new Pen(color,3)){int x=(a.X+b.X)/2;g.DrawLines(pen,new[]{a,new Point(x,a.Y),new Point(x,b.Y),b});}}
+        public void SaveLayout(string path)
+        {
+            var xy=modules.Select(p=>new[]{p.Left-AutoScrollPosition.X,p.Top-AutoScrollPosition.Y}).ToArray();
+            File.WriteAllText(path,new JavaScriptSerializer().Serialize(xy),Encoding.UTF8);
+        }
+        public void LoadLayout(string path)
+        {
+            var xy=new JavaScriptSerializer().Deserialize<int[][]>(File.ReadAllText(path));
+            if(xy==null||xy.Length!=4||xy.Any(p=>p==null||p.Length!=2||p.Any(n=>n<0||n>4000)))throw new InvalidDataException("Некорректный стенд.");
+            for(int i=0;i<4;i++)modules[i].Location=new Point(xy[i][0]+AutoScrollPosition.X,xy[i][1]+AutoScrollPosition.Y);Invalidate();
+        }
+    }
+
     sealed class LiveWindow : Form
     {
         readonly TextBox path = new TextBox(), bpAddress = new TextBox(), memoryAddress = new TextBox(), writeHex = new TextBox();
@@ -313,7 +388,7 @@ namespace VeloxEmu
         bool busy, running, pauseRequested;
         public LiveWindow(string initial)
         {
-            Text = "VELOX-EMU 0.4-dev | Живая отладка CH32V003J4M6";
+            Text = "VELOX-EMU 0.4.1-dev | Живая отладка CH32V003J4M6";
             Width = 1230; Height = 825; MinimumSize = new Size(900, 690); StartPosition = FormStartPosition.CenterParent;
             Font = new Font("Segoe UI", 10F); BackColor = Color.FromArgb(242, 245, 248);
             var root = new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(10), ColumnCount=1, RowCount=4 };
@@ -389,33 +464,17 @@ namespace VeloxEmu
             SetupText(uart);uartTab.Controls.Add(uart);
             var labTab=new TabPage("Лаборатория");
             tabs.TabPages.Add(labTab);
-            var lab=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
-            labTab.Controls.Add(lab);
-            lab.Controls.Add(L("Функциональный стенд: PA2 — аналоговый датчик, PC2 — кнопка, PC1 — LED."));
-            var led=L("LED PC1: —"); lab.Controls.Add(led);
-            var temperature=new NumericUpDown{Minimum=0,Maximum=50,DecimalPlaces=1,Increment=0.5M,Value=24,Width=100};
-            lab.Controls.Add(L("Температура, °C (условная шкала 0–50)"));lab.Controls.Add(temperature);
-            var applyTemp=B("Подать температуру",190);lab.Controls.Add(applyTemp);
-            var button=B("Кнопка PC2: 0",190);lab.Controls.Add(button);
-            var release=B("Отключить PC2 (Z)",190);lab.Controls.Add(release);
-            var pot=new TrackBar{Minimum=0,Maximum=1023,Value=512,TickFrequency=128,Width=400};
-            lab.Controls.Add(L("Потенциометр PA2 (альтернатива термодатчику)"));lab.Controls.Add(pot);
-            var applyPot=B("Подать код АЦП",190);lab.Controls.Add(applyPot);
-            bool pressed=false;
-            applyTemp.Click+=async delegate{await QueueInput(LiveSession.Request("adc","channel",0,"value",(int)Math.Round(temperature.Value*1023M/50M)));};
-            applyPot.Click+=async delegate{await QueueInput(LiveSession.Request("adc","channel",0,"value",pot.Value));};
-            button.Click+=async delegate{pressed=!pressed;button.Text="Кнопка PC2: "+(pressed?"1":"0");await QueueInput(LiveSession.Request("pin","pin",6,"value",pressed?"1":"0"));};
-            release.Click+=async delegate{pressed=false;button.Text="Кнопка PC2: 0";await QueueInput(LiveSession.Request("pin","pin",6,"value","z"));};
+            var canvas=new LabCanvas();
+            labTab.Controls.Add(canvas);
+            var toolbar=Flow();toolbar.Dock=DockStyle.Top;toolbar.Height=43;labTab.Controls.Add(toolbar);toolbar.BringToFront();
+            var save=B("Сохранить",110);var open=B("Открыть стенд",140);
+            toolbar.Controls.AddRange(new Control[]{save,open,L("Перетаскивайте модули за заголовок. Соединения фиксированы.")});
+            canvas.Input=async delegate(Dictionary<string,object> request){await QueueInput(request);};
+            save.Click+=delegate{try{using(var d=new SaveFileDialog{Filter="Стенд JSON|*.json",DefaultExt="json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.SaveLayout(d.FileName);}catch(Exception ex){Error(ex);}};
+            open.Click+=delegate{try{using(var d=new OpenFileDialog{Filter="Стенд JSON|*.json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.LoadLayout(d.FileName);}catch(Exception ex){Error(ex);}};
             var labTimer=new System.Windows.Forms.Timer{Interval=100};
-            labTimer.Tick+=delegate{
-                bool enabled=session!=null&&(!busy||running);
-                applyTemp.Enabled=applyPot.Enabled=button.Enabled=release.Enabled=enabled;
-                object v;string level=diagram.Levels!=null&&diagram.Levels.TryGetValue("PC1",out v)&&session!=null?Convert.ToString(v):"—";
-                led.Text="LED PC1: "+(level=="1"?"ВКЛ":level=="0"?"ВЫКЛ":level);
-                led.ForeColor=level=="1"?Color.Green:Color.Gray;
-            };
+            labTimer.Tick+=delegate{canvas.UpdateState(session!=null&&(!busy||running),session==null?null:diagram.Levels,diagram.Driven);};
             labTimer.Start();FormClosed+=delegate{labTimer.Stop();labTimer.Dispose();};
-
 
             load.Click+=async delegate{await LoadFirmware();};
             step.Click+=async delegate{await Action(LiveSession.Request("step"),true);};
