@@ -85,7 +85,9 @@ jobs:
         run: |
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           if (-not (Test-Path $csc)) { throw ".NET Framework C# compiler not found" }
-          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /out:dist/VELOX-EMU.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll desktop/VeloxEmu.cs
+          $src = (Resolve-Path 'desktop\VeloxEmu.cs').Path
+          $out = Join-Path (Resolve-Path dist).Path 'VELOX-EMU.exe'
+          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src"
           if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
           Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
 
