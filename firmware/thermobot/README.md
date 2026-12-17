@@ -52,3 +52,22 @@ Paired trials use the same world manifests and instruction budgets, not equal
 numbers of action epochs. Host reports time in comfort, integrated thermal
 discomfort in degree-seconds, collision time and travel. The test establishes
 valid execution and use of learned scores, not superiority across environments.
+
+## 0.8.1: context and fractional forecasts
+Version 5 mode 6 (context-control), 7 (context-global), 8 (contextual).
+The guest classifies its previous observed temperature change as falling,
+stable or rising; range below 128 ADC codes is near, otherwise far. Six
+contexts times 16 actions form 96 four-byte statistics cells. Context is
+captured before the action, the next observed temperature change updates that
+cell. A context mean is used only after two prior observations, otherwise
+the global mean is used. A 31-count cap with halving keeps each sum in int16.
+All three images learn the same kinds of statistics and evaluate candidates;
+control chooses randomly, global learner scores the Q4 global means, contextual
+learner scores Q4 context means when supported. Q4 retains fractional ADC steps.
+The old 0.8.0 images are unchanged as historical controls. Separate paired
+prospective error totals compare both Q4 estimates on the same supported
+transitions prior to updating memory. Context is not a true heading or a full
+Markov state, nor does range implement obstacle avoidance. No advantage assumed.
+Observer version 5 adds 416 bytes at 0x200001d4 (468-byte prefix unchanged),
+total static RAM 884 bytes. Context counters and cells are not atomic on
+arbitrary instruction stops. The experiment tolerates a partial last transition.

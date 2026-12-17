@@ -9,6 +9,7 @@ SECTIONS {
  .association (NOLOAD) : { KEEP(*(.association)) } > RAM
  .prediction (NOLOAD) : { KEEP(*(.prediction)) } > RAM
  .policy (NOLOAD) : { KEEP(*(.policy)) } > RAM
+ .context (NOLOAD) : { KEEP(*(.context)) } > RAM
  .data : { *(.data*) *(.sdata*) } > RAM AT> FLASH
  .bss (NOLOAD) : { *(.bss*) *(.sbss*) *(COMMON) } > RAM
  __stack_top = ORIGIN(RAM) + LENGTH(RAM);
@@ -22,6 +23,8 @@ SECTIONS {
  ASSERT(SIZEOF(.prediction) == 0 || ADDR(.prediction) == ORIGIN(RAM) + 308, "prediction address changed")
  ASSERT(SIZEOF(.policy) == 0 || SIZEOF(.policy) == 68, "policy layout changed")
  ASSERT(SIZEOF(.policy) == 0 || ADDR(.policy) == ORIGIN(RAM) + 400, "policy address changed")
- ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) <= 1024, "insufficient stack reserve")
+ ASSERT(SIZEOF(.context) == 0 || SIZEOF(.context) == 416, "context layout changed")
+ ASSERT(SIZEOF(.context) == 0 || ADDR(.context) == ORIGIN(RAM) + 468, "context address changed")
+ ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) <= 1024, "insufficient stack reserve")
  /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }

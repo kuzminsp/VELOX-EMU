@@ -16,6 +16,12 @@ typedef unsigned int u32;
 #ifndef ADAPTIVE
 #define ADAPTIVE 0
 #endif
+#ifndef CONTEXTUAL
+#define CONTEXTUAL 0
+#endif
+#ifndef CONTEXT_MODE
+#define CONTEXT_MODE 0
+#endif
 #if ASSOCIATIVE
 #include "memory.h"
 #endif
@@ -24,6 +30,9 @@ typedef unsigned int u32;
 #endif
 #if POLICY
 #include "policy.h"
+#endif
+#if CONTEXTUAL
+#include "context.h"
 #endif
 struct observation {u32 magic,version,mode,epochs,input0,input1,comfort,output0,output1,rng;};
 __attribute__((section(".observation"))) volatile struct observation obs;
@@ -35,6 +44,9 @@ __attribute__((section(".prediction"))) volatile struct prediction_report predic
 #endif
 #if POLICY
 __attribute__((section(".policy"))) volatile struct policy_report policy;
+#endif
+#if CONTEXTUAL
+__attribute__((section(".context"))) volatile struct context_memory context;
 #endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
@@ -58,7 +70,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -71,8 +83,21 @@ void main(void){
 #if POLICY
     policy_reset(&policy);
 #endif
+#if CONTEXTUAL
+    context_reset(&context);
+    u32 preceding_context=0,preceding_action=0,supported=0;
+    int global_q4=0,context_q4=0;
+#endif
     for(;;){
         u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
+#if CONTEXTUAL
+        int delta=obs.epochs?(int)current0-(int)previous0:0;
+        if(obs.epochs){
+            context_score(&context,supported,global_q4,context_q4,delta);
+            context_observe(&context,preceding_context,preceding_action,delta);
+        }
+        u32 current_context=context_index(delta,current1);
+#endif
 #if ASSOCIATIVE
         // Outputs still describe the preceding interval. Observe before choosing new ones.
 #if PREDICTIVE
@@ -92,7 +117,15 @@ void main(void){
 #if POLICY
         // Both control and adaptive images compute the same candidates.
         // Only adaptive mode is allowed to act on the learned prediction.
+#if CONTEXTUAL
+        struct choice chosen=context_choose(&memory,&context,current_context,current0,obs.rng,obs.mode-6u);
+        preceding_context=current_context;preceding_action=chosen.selected;
+        supported=context_forecasts(&memory,&context,current_context,chosen.selected,&global_q4,&context_q4);
+        if(obs.mode==8&&chosen.kind==2&&supported)context.context_used++;
+        context.last_context=current_context;context.last_selected=chosen.selected;
+#else
         struct choice chosen=choose_action(&memory,current0,obs.rng,obs.mode==5);
+#endif
         policy_record(&policy,chosen);
         obs.output0=motor_level(chosen.selected&3u);
         obs.output1=motor_level(chosen.selected>>2);
