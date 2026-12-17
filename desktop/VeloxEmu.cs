@@ -705,6 +705,13 @@ namespace VeloxEmu
             world.Reset();world.Advance(1,0.25,0.75);double angle=world.Heading;
             Check(angle>0&&world.Y>500,"differential turn right");
             world.Reset();world.Advance(1,0.75,0.25);Check(Math.Abs(world.Heading+angle)<1e-8&&world.Y<500,"differential turn left");
+            world.Configure(true);
+            Check(Math.Abs(world.Distance-210)<1e-8,"obstacle range");
+            world.Advance(2,1,1);
+            Check(world.Contact&&world.X<=410.000001&&world.X>=405&&world.Trail.Count>1,"obstacle collision and trail");
+            double stopped=world.X;world.Advance(1,1,1);Check(Math.Abs(world.X-stopped)<1e-8,"obstacle prevents penetration");
+            world.Configure(true);world.Advance(2,1,1);Check(Math.Abs(world.X-stopped)<1e-8,"repeatable obstacle experiment");
+            world.Configure(false);Check(world.Trail.Count==1&&Math.Abs(world.Distance-760)<1e-8,"reset empty world");
             foreach(bool swap in new[]{false,true}){
                 world.Reset();
                 string image=Path.Combine(Runner.Home,swap?"ch32v003-robot-swap.bin":"ch32v003-robot-demo.bin");

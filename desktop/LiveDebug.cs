@@ -567,8 +567,14 @@ namespace VeloxEmu
         public double Right {get;private set;}
         public double Seconds {get;private set;}
         public bool Contact {get;private set;}
+        public readonly List<RectangleF> Obstacles=new List<RectangleF>();
+        public readonly List<PointF> Trail=new List<PointF>();
+        public void Configure(bool obstacles){Obstacles.Clear();if(obstacles){Obstacles.Add(new RectangleF(450,350,100,300));Obstacles.Add(new RectangleF(700,100,100,160));}Reset();}
+        bool Blocked(double x,double y){foreach(var r in Obstacles){double dx=x-Math.Max(r.Left,Math.Min(r.Right,x)),dy=y-Math.Max(r.Top,Math.Min(r.Bottom,y));if(dx*dx+dy*dy<Radius*Radius)return true;}return false;}
+        static double RayBox(double x,double y,double dx,double dy,RectangleF r){double lo=0,hi=double.PositiveInfinity; if(!Slab(x,dx,r.Left,r.Right,ref lo,ref hi)||!Slab(y,dy,r.Top,r.Bottom,ref lo,ref hi))return double.PositiveInfinity;return lo;}
+        static bool Slab(double p,double v,double a,double b,ref double lo,ref double hi){if(Math.Abs(v)<1e-9)return p>=a&&p<=b;double u=(a-p)/v,w=(b-p)/v;lo=Math.Max(lo,Math.Min(u,w));hi=Math.Min(hi,Math.Max(u,w));return hi>=lo;}
         public RobotWorld(){Reset();}
-        public void Reset(){X=200;Y=500;Heading=0;Left=Right=Seconds=0;Contact=false;}
+        public void Reset(){X=200;Y=500;Heading=0;Left=Right=Seconds=0;Contact=false;Trail.Clear();Trail.Add(new PointF((float)X,(float)Y));}
         public static double TemperatureAt(double x,double y)
         {return 16+14*x/Side+2*Math.Sin(2*Math.PI*y/Side);}
         public double Temperature {get{return TemperatureAt(X,Y);}}
@@ -578,7 +584,7 @@ namespace VeloxEmu
                 double dx=Math.Cos(Heading),dy=Math.Sin(Heading);
                 double a=dx>1e-9?(Side-X)/dx:dx< -1e-9?-X/dx:double.PositiveInfinity;
                 double b=dy>1e-9?(Side-Y)/dy:dy< -1e-9?-Y/dy:double.PositiveInfinity;
-                return Math.Max(0,Math.Min(1000,Math.Min(a,b)-Radius));
+                double nearest=Math.Min(a,b);foreach(var r in Obstacles)nearest=Math.Min(nearest,RayBox(X,Y,dx,dy,r));return Math.Max(0,Math.Min(1000,nearest-Radius));
             }
         }
         public int TemperatureCode {get{return (int)Math.Round(Temperature*1023/50);}}
@@ -606,10 +612,12 @@ namespace VeloxEmu
                 double dy=Math.Abs(w)<1e-9?v*dt*Math.Sin(Heading):v/w*(Math.Cos(Heading)-Math.Cos(next));
                 double nx=X+dx,ny=Y+dy;
                 if(nx<Radius||nx>Side-Radius||ny<Radius||ny>Side-Radius)Contact=true;
-                X=Math.Max(Radius,Math.Min(Side-Radius,nx));Y=Math.Max(Radius,Math.Min(Side-Radius,ny));
+                nx=Math.Max(Radius,Math.Min(Side-Radius,nx));ny=Math.Max(Radius,Math.Min(Side-Radius,ny));
+                if(Blocked(nx,ny))Contact=true;else{X=nx;Y=ny;}
                 Heading=Math.Atan2(Math.Sin(next),Math.Cos(next));
             }
             Seconds+=seconds;
+            var point=new PointF((float)X,(float)Y);var last=Trail[Trail.Count-1];if(Math.Abs(point.X-last.X)+Math.Abs(point.Y-last.Y)>=2){if(Trail.Count>=4096)Trail.RemoveAt(0);Trail.Add(point);}
         }
     }
     sealed class RobotView : Control
@@ -629,6 +637,8 @@ namespace VeloxEmu
                 using(var b=new SolidBrush(c))g.FillRectangle(b,ox+x*size/25,oy+y*size/25,size/25+1,size/25+1);
             }
             using(var border=new Pen(Color.White,2))g.DrawRectangle(border,ox,oy,size,size);
+            using(var obstacle=new SolidBrush(Color.FromArgb(35,40,48)))foreach(var b in World.Obstacles)g.FillRectangle(obstacle,ox+b.X*k,oy+b.Y*k,b.Width*k,b.Height*k);
+            if(World.Trail.Count>1)using(var trail=new Pen(Color.FromArgb(190,255,255,255),1))g.DrawLines(trail,World.Trail.Select(p=>new PointF(ox+p.X*k,oy+p.Y*k)).ToArray());
             float px=ox+(float)World.X*k,py=oy+(float)World.Y*k,r=(float)RobotWorld.Radius*k;
             using(var beam=new Pen(Color.WhiteSmoke,1)){beam.DashStyle=System.Drawing.Drawing2D.DashStyle.Dash;g.DrawLine(beam,px,py,px+(float)((World.Distance+RobotWorld.Radius)*Math.Cos(World.Heading))*k,py+(float)((World.Distance+RobotWorld.Radius)*Math.Sin(World.Heading))*k);}
             using(var b=new SolidBrush(World.Contact?Color.OrangeRed:Color.WhiteSmoke))g.FillEllipse(b,px-r,py-r,r*2,r*2);
@@ -653,6 +663,8 @@ namespace VeloxEmu
         readonly LabCanvas canvas = new LabCanvas();
         readonly RobotView robotView=new RobotView();
         readonly CheckBox robotEnabled=new CheckBox{Text="Подключить полигон к прошивке",AutoSize=true};
+        readonly CheckBox robotObstacles=new CheckBox{Text="Препятствия",AutoSize=true};
+        StreamWriter robotLog;
         readonly NumericUpDown robotRate=new NumericUpDown{Minimum=1000,Maximum=48000000,Value=100000,Increment=100000,Width=110,ThousandsSeparator=true};
         GpioMeasurement robotLeft,robotRight;
         ulong robotTicks;
@@ -757,7 +769,7 @@ namespace VeloxEmu
             tabs.TabPages.Add(robotTab);
             var robotLayout=Layout(3);robotTab.Controls.Add(robotLayout);
             var robotBar=Flow();robotLayout.Controls.Add(robotBar,0,0);
-            robotBar.Controls.AddRange(new Control[]{robotEnabled,L("Тиков / модельную секунду:"),robotRate,L("100 000 — ускоренный тест")});
+            robotBar.Controls.AddRange(new Control[]{robotEnabled,robotObstacles,L("Тиков / модельную секунду:"),robotRate,L("100 000 — ускоренный тест")});
             robotLayout.Controls.Add(L("PC1 / pin 5: левый; PC4 / pin 7: правый; ADC0 / pin 3: температура; ADC1 / pin 1: расстояние"),0,1);
             robotLayout.Controls.Add(robotView,0,2);
             var labTimer=new System.Windows.Forms.Timer{Interval=100};
@@ -796,13 +808,13 @@ namespace VeloxEmu
         void ControlsState()
         {
             bool ready=session!=null, idle=ready&&!busy, active=idle&&!session.Terminal;
-            robotEnabled.Enabled=robotRate.Enabled=!ready&&!busy;
+            robotEnabled.Enabled=robotRate.Enabled=robotObstacles.Enabled=!ready&&!busy;
             load.Enabled=!busy;path.Enabled=!busy;step.Enabled=play.Enabled=active;pause.Enabled=running;
             closeSession.Enabled=idle;addBp.Enabled=removeBp.Enabled=readMemory.Enabled=writeMemory.Enabled=readPeriph.Enabled=idle;
             drivePin.Enabled=setAdc.Enabled=idle||running;refreshTrace.Enabled=idle;output.Enabled=ready;
         }
         void Error(Exception e){status.Text="Ошибка: "+e.Message;}
-        void EndSession(){if(session!=null){session.Dispose();session=null;}canvas.ResetModels();robotView.World.Reset();robotLeft=robotRight=null;robotTicks=0;sentTemp=sentDistance=-1;robotView.Invalidate();prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
+        void EndSession(){if(robotLog!=null){robotLog.Dispose();robotLog=null;}if(session!=null){session.Dispose();session=null;}canvas.ResetModels();robotView.World.Reset();robotLeft=robotRight=null;robotTicks=0;sentTemp=sentDistance=-1;robotView.Invalidate();prior.Clear();inputs.Clear();ControlsState();status.Text="Сессия закрыта. VCD сохранён в папке эксперимента.";}
         async Task LoadFirmware()
         {
             if(busy)return;string image=path.Text.Trim();EndSession();busy=true;ControlsState();status.Text="Загрузка…";
@@ -810,6 +822,8 @@ namespace VeloxEmu
             {
                 session=await Task.Run(()=>new LiveSession(image,Runner.OutputRoot));
                 diagram.Driven.Clear();diagram.Levels=null;prior.Clear();regs.Rows.Clear();code.Rows.Clear();memory.Clear();mmio.Rows.Clear();
+                robotView.World.Configure(robotObstacles.Checked);
+                if(robotEnabled.Checked){robotLog=new StreamWriter(Path.Combine(session.DirectoryPath,"robot.csv"),false,Encoding.UTF8);robotLog.AutoFlush=true;robotLog.WriteLine("ticks,seconds,x_mm,y_mm,heading_rad,left_duty,right_duty,temp_c,distance_mm,contact");}
                 ShowState();await RobotInputs();await Disassembly();Trace();
             }
             catch(Exception ex){Error(ex);}
@@ -864,7 +878,7 @@ namespace VeloxEmu
             ulong now=LiveSession.U64(s,"ticks");
             double dl,dr;
             if(now>robotTicks&&RobotWorld.Duty(robotLeft,left,out dl)&&RobotWorld.Duty(robotRight,right,out dr))
-                robotView.World.Advance((double)(now-robotTicks)/(double)robotRate.Value,dl,dr);
+                {robotView.World.Advance((double)(now-robotTicks)/(double)robotRate.Value,dl,dr);var w=robotView.World;if(robotLog!=null)robotLog.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8:R},{9}",now,w.Seconds,w.X,w.Y,w.Heading,w.Left,w.Right,w.Temperature,w.Distance,w.Contact?1:0));}
             robotLeft=left;robotRight=right;robotTicks=now;robotView.Invalidate();
         }
         static bool RobotReserved(Dictionary<string,object> r)
