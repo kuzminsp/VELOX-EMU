@@ -17,6 +17,8 @@ namespace VeloxEmu
     sealed class LiveSession : IDisposable
     {
         readonly Process process;
+        Stream inputPipe;
+        static readonly Encoding WireEncoding = new UTF8Encoding(false, true);
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
         readonly StringBuilder errors = new StringBuilder();
         public readonly string DirectoryPath, TracePath;
@@ -45,6 +47,9 @@ namespace VeloxEmu
             try
             {
                 process.Start();
+                // Use raw pipe bytes: Framework 4.5 StandardInput inherits console encoding,
+                // and its StreamWriter may emit a BOM. JSON lines must be BOM-free UTF-8.
+                inputPipe=process.StandardInput.BaseStream;
                 process.BeginErrorReadLine();
                 ReadResponse();
                 if (U64(State, "protocol") != 1) throw new InvalidDataException("Нужен remu.exe из пакета VELOX-EMU 0.3.");
@@ -65,11 +70,18 @@ namespace VeloxEmu
             if (!Convert.ToBoolean(response["ok"])) throw new InvalidOperationException(Convert.ToString(response["error"]));
             return response;
         }
+        void WriteRequest(string line)
+        {
+            byte[] bytes=WireEncoding.GetBytes(line+"\n");
+            inputPipe.Write(bytes,0,bytes.Length);
+            inputPipe.Flush();
+        }
         public object Send(Dictionary<string, object> request)
         {
-            process.StandardInput.WriteLine(json.Serialize(request));
-            process.StandardInput.Flush();
-            var response = ReadResponse();
+            WriteRequest(json.Serialize(request));
+            Dictionary<string,object> response;
+            try { response=ReadResponse(); }
+            catch(InvalidOperationException e) { throw new InvalidOperationException("JSON session op="+request["op"]+": "+e.Message,e); }
             object data;
             response.TryGetValue("data", out data);
             return data;
@@ -97,7 +109,7 @@ namespace VeloxEmu
             {
                 if (!process.HasExited)
                 {
-                    try { process.StandardInput.WriteLine("{\"op\":\"quit\"}"); process.StandardInput.Flush(); } catch (IOException) { }
+                    try { if(inputPipe!=null)WriteRequest("{\"op\":\"quit\"}"); } catch (IOException) { }
                     if (!process.WaitForExit(1500)) { process.Kill(); process.WaitForExit(); }
                 }
             }
