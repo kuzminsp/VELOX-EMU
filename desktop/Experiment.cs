@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace VeloxEmu
+{
+    sealed class ExperimentConfig
+    {
+        public string Firmware {get;set;}
+        public string Output {get;set;}
+        public int Instructions {get;set;}
+        public int TicksPerSecond {get;set;}
+        public bool Obstacles {get;set;}
+        public int Repeat {get;set;}
+    }
+    static class Experiment
+    {
+        static GpioMeasurement Read(LiveSession live,string pin)
+        {
+            var all=(Dictionary<string,object>)live.State["gpio_stats"];
+            return GpioMeasurement.Read((Dictionary<string,object>)all[pin]);
+        }
+        static void Sensors(LiveSession live,RobotWorld world)
+        {
+            live.Send(LiveSession.Request("adc","channel",0,"value",world.TemperatureCode));
+            live.Send(LiveSession.Request("adc","channel",1,"value",world.DistanceCode));
+        }
+        public static int Execute(string configPath)
+        {
+            var json=new JavaScriptSerializer();
+            configPath=Path.GetFullPath(configPath);
+            if(new FileInfo(configPath).Length>65536)throw new ArgumentException("Configuration too large");
+            var c=json.Deserialize<ExperimentConfig>(File.ReadAllText(configPath));
+            if(c==null||string.IsNullOrWhiteSpace(c.Firmware)||string.IsNullOrWhiteSpace(c.Output)||c.Instructions<1||c.Instructions>10000000||c.TicksPerSecond<1000||c.TicksPerSecond>48000000||c.Repeat<1||c.Repeat>100)throw new ArgumentException("Invalid experiment configuration");
+            string baseDir=Path.GetDirectoryName(configPath);
+            string firmware=Path.GetFullPath(Path.Combine(baseDir,c.Firmware)),root=Path.GetFullPath(Path.Combine(baseDir,c.Output));
+            if(!File.Exists(firmware))throw new FileNotFoundException("Firmware",firmware);
+            Directory.CreateDirectory(root);
+            var summaries=new List<object>();
+            for(int i=0;i<c.Repeat;i++)
+            {
+                var world=new RobotWorld();world.Configure(c.Obstacles);
+                using(var live=new LiveSession(firmware,root))
+                {
+                    Sensors(live,world);
+                    var left=Read(live,"PC1");var right=Read(live,"PC4");
+                    ulong ticks=LiveSession.U64(live.State,"ticks"),remaining=(ulong)c.Instructions;
+                    using(var csv=new StreamWriter(Path.Combine(live.DirectoryPath,"robot.csv"),false,Encoding.UTF8))
+                    {
+                        csv.WriteLine("ticks,seconds,x_mm,y_mm,heading_rad,left_duty,right_duty,temp_c,distance_mm,contact");
+                        while(remaining>0&&!live.Terminal)
+                        {
+                            ulong before=LiveSession.U64(live.State,"instructions");
+                            live.Send(LiveSession.Request("run","count",Math.Min(remaining,1000UL)));
+                            ulong executed=LiveSession.U64(live.State,"instructions")-before;
+                            remaining-=Math.Min(remaining,executed);
+                            ulong now=LiveSession.U64(live.State,"ticks");
+                            var l=Read(live,"PC1");var r=Read(live,"PC4");double dl,dr;
+                            if(now>ticks&&RobotWorld.Duty(left,l,out dl)&&RobotWorld.Duty(right,r,out dr))
+                            {
+                                world.Advance((double)(now-ticks)/c.TicksPerSecond,dl,dr);
+                                csv.WriteLine(string.Format(CultureInfo.InvariantCulture,"{0},{1:R},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8:R},{9}",now,world.Seconds,world.X,world.Y,world.Heading,world.Left,world.Right,world.Temperature,world.Distance,world.Contact?1:0));
+                            }
+                            left=l;right=r;ticks=now;
+                            if(live.Reason!="InstructionLimit"||executed==0)break;
+                            if(!live.Terminal)Sensors(live,world);
+                        }
+                    }
+                    var summary=new {trial=i+1,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    summaries.Add(summary);
+                    File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
+                    if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);
+                }
+            }
+            string report=json.Serialize(summaries);
+            File.WriteAllText(Path.Combine(root,"summary.json"),report,Encoding.UTF8);
+            Console.WriteLine(report);return 0;
+        }
+    }
+    static class ExperimentProgram
+    {
+        public static int Main(string[] args)
+        {
+            try{if(args.Length!=1)throw new ArgumentException("Usage: VELOX-Experiment.exe config.json");return Experiment.Execute(args[0]);}
+            catch(Exception e){Console.Error.WriteLine(e);return 1;}
+        }
+    }
+}

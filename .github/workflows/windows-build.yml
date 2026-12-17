@@ -58,10 +58,15 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           $src = (Resolve-Path 'desktop\VeloxEmu.cs').Path
           $debug = (Resolve-Path 'desktop\LiveDebug.cs').Path
+          $world = (Resolve-Path 'desktop\RobotWorld.cs').Path
+          $experiment = (Resolve-Path 'desktop\Experiment.cs').Path
           $out = Join-Path (Resolve-Path dist).Path 'VELOX-EMU.exe'
           Copy-Item VERSION dist/VERSION
-          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src" "$debug"
+          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ "/out:$out" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src" "$debug" "$world" "$experiment" /main:VeloxEmu.Program
           if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
+          $cli = Join-Path (Resolve-Path dist).Path 'VELOX-Experiment.exe'
+          & $csc /nologo /codepage:65001 /target:exe /platform:x64 /optimize+ "/out:$cli" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "$src" "$debug" "$world" "$experiment" /main:VeloxEmu.ExperimentProgram
+          if ($LASTEXITCODE -ne 0) { throw "Experiment CLI compilation failed" }
 
       - name: Build native Windows executable
         run: cargo build --locked --release -p remu-cli --target x86_64-pc-windows-msvc
@@ -144,6 +149,22 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Desktop self-test failed" }
           if (-not (Select-String -Path $report -SimpleMatch 'PASS:' -Quiet)) { throw "Desktop self-test did not report PASS" }
+
+      - name: Verify repeatable headless experiment
+        shell: pwsh
+        run: |
+          $config = @{Firmware='ch32v003-robot-demo.bin';Output='headless-test';Instructions=20000;TicksPerSecond=100000;Obstacles=$true;Repeat=2}
+          $config | ConvertTo-Json | Set-Content dist/test-experiment.json
+          & dist/VELOX-Experiment.exe dist/test-experiment.json
+          if ($LASTEXITCODE -ne 0) { throw "Headless experiment failed" }
+          $r = Get-Content dist/headless-test/summary.json -Raw | ConvertFrom-Json
+          if ($r.Count -ne 2 -or $r[0].instructions -ne 20000 -or $r[0].travel_mm -le 0) { throw "Invalid experiment result" }
+          foreach ($key in @('ticks','seconds','x_mm','y_mm','heading_rad','travel_mm','comfort_seconds','contact_seconds')) {
+            if ($r[0].$key -ne $r[1].$key) { throw "Non-repeatable metric: $key" }
+          }
+          if (-not (Test-Path (Join-Path $r[0].directory 'robot.csv'))) { throw "Missing CSV" }
+          Remove-Item dist/headless-test -Recurse -Force
+          Remove-Item dist/test-experiment.json
 
       - name: Package tested executable
         shell: pwsh

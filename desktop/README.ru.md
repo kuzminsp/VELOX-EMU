@@ -1,4 +1,4 @@
-# VELOX-EMU Desktop 0.5.5-dev
+# VELOX-EMU Desktop 0.6.0-dev
 
 Windows x64, .NET Framework 4.5+ (рекомендуется 4.8). Распакуйте весь архив в одну папку. Нужны **оба новых файла**: `VELOX-EMU.exe` и `remu.exe`. Ядро 0.2 не поддерживает новую команду живой сессии.
 
@@ -52,3 +52,7 @@ Windows x64, .NET Framework 4.5+ (рекомендуется 4.8). Распак�
 ## 0.5.5: препятствия и журнал
 
 Флаг «Препятствия» до загрузки включает два прямоугольника. Дальномер учитывает стены и препятствия; круглый корпус не проникает в прямоугольники. Белая линия показывает последние 4096 точек траектории. Файл robot.csv в каталоге сессии содержит тики, модельное время, координаты, угол, PWM, температуру, дальность и контакт; десятичный разделитель — точка. Сброс возвращает начальное положение. Повторяемость предполагает одинаковые порции исполнения и входы. Инерция пока не моделируется.
+
+## Headless experiments
+
+`VELOX-Experiment.exe experiment.json` runs without opening a window. JSON example: `{"Firmware":"ch32v003-robot-demo.bin","Output":"experiments","Instructions":20000,"TicksPerSecond":100000,"Obstacles":true,"Repeat":2}`. Paths relative to configuration. Each trial has a fresh MCU, world, VCD, CSV and summary; aggregate summary.json in output directory. Fixed chunks of up to 1000 instructions. Metrics include travelled mm, time in 23–25 °C and contact time. Model remains idealized; no autonomous policy is executed by the host. Repeat 1–100, instructions 1–10 million per trial. Existing output directories retain earlier trial subdirectories; aggregate summary is replaced.
