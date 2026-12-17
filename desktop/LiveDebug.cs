@@ -387,7 +387,7 @@ namespace VeloxEmu
             UpdateState(false,null,new Dictionary<int,string>(),false);
         }
         static bool Source(LabPart p){return p.Kind=="button"||Analog(p); }
-        static bool Analog(LabPart p){return p.Kind=="temperature"||p.Kind=="pot";}
+        static bool Analog(LabPart p){return p.Kind=="temperature"||p.Kind=="pot"||p.Kind=="distance";}
         static int[] Allowed(LabPart p){return Analog(p)?new[]{0,3}:p.Kind=="motor"||p.Kind=="meter"?new[]{0,3,5,6,7}:new[]{0,1,3,5,6,7,8};}
         static string PinName(int pin)
         {
@@ -399,14 +399,14 @@ namespace VeloxEmu
         public void AddPart(string kind)
         {
             if(active||parts.Count>=24)return;
-            Add(kind,50+(parts.Count%4)*220,390+(parts.Count/4)*160,0,kind=="temperature"?240:kind=="pot"?512:0);
+            Add(kind,50+(parts.Count%4)*220,390+(parts.Count/4)*160,0,kind=="temperature"?240:kind=="pot"?512:kind=="distance"?500:0);
             UpdateState(ready,levels,drives,active);
         }
         void Add(string kind,int x,int y,int pin,int value)
         {
             var p=new LabPart{Kind=kind,X=x,Y=y,Pin=pin,Value=value};
             parts.Add(p);
-            string title=kind=="temperature"?"Термодатчик":kind=="pot"?"Потенциометр":kind=="led"?"Светодиод":kind=="motor"?"DC двигатель":kind=="meter"?"PWM / GPIO":"Кнопка";
+            string title=kind=="temperature"?"Термодатчик":kind=="pot"?"Потенциометр":kind=="led"?"Светодиод":kind=="motor"?"DC двигатель":kind=="meter"?"PWM / GPIO":kind=="distance"?"Датчик расстояния":"Кнопка";
             var panel=Module(title,new Point(x+AutoScrollPosition.X,y+AutoScrollPosition.Y),205,155);
             views[p]=panel;
             var select=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180};
@@ -435,11 +435,11 @@ namespace VeloxEmu
             else if(kind=="led"){label.Font=new Font("Segoe UI",12,FontStyle.Bold);}
             else if(Analog(p))
             {
-                var number=new NumericUpDown{Minimum=0,Maximum=kind=="temperature"?50:1023,DecimalPlaces=kind=="temperature"?1:0,Increment=kind=="temperature"?0.5M:1M,Value=kind=="temperature"?value/10M:value,Width=90};
+                var number=new NumericUpDown{Minimum=0,Maximum=kind=="temperature"?50:kind=="distance"?1000:1023,DecimalPlaces=kind=="temperature"?1:0,Increment=kind=="temperature"?0.5M:1M,Value=kind=="temperature"?value/10M:value,Width=90};
                 Place(panel,number,10,88);
                 number.ValueChanged+=delegate{p.Value=kind=="temperature"?(int)(number.Value*10): (int)number.Value;};
                 var apply=new Button{Text="Подать ADC",AutoSize=true};Place(panel,apply,105,86);inputControls.Add(apply);
-                apply.Click+=async delegate{if(p.Pin==3)await Send(LiveSession.Request("adc","channel",0,"value",kind=="temperature"?(int)Math.Round(p.Value*1023M/500M):p.Value));};
+                apply.Click+=async delegate{if(p.Pin==3)await Send(LiveSession.Request("adc","channel",0,"value",AnalogSample(kind,p.Value)));};
             }
             else
             {
@@ -448,6 +448,12 @@ namespace VeloxEmu
                 toggle.Click+=async delegate{if(p.Pin!=0)await Send(LiveSession.Request("pin","pin",p.Pin,"value",Drive(p.Pin)=="1"?"0":"1"));};
                 release.Click+=async delegate{if(p.Pin!=0)await Send(LiveSession.Request("pin","pin",p.Pin,"value","z"));};
             }
+        }
+        internal static int AnalogSample(string kind,int value)
+        {
+            if(kind=="temperature")return (int)Math.Round(value*1023M/500M);
+            if(kind=="distance")return (int)Math.Round(value*1023M/1000M);
+            return value;
         }
         async Task Send(Dictionary<string,object> r){if(ready&&Input!=null)await Input(r);}
         static void Place(Panel p,Control c,int x,int y){c.Location=new Point(x,y);p.Controls.Add(c);}
@@ -505,7 +511,7 @@ namespace VeloxEmu
             foreach(var p in parts)
             {
                 var label=indicators[p];string v=Level(p.Pin);
-                label.Text=p.Pin==0?"Нет соединения":models.ContainsKey(p)?models[p].Status:p.Kind=="led"?"● LED: "+v.ToUpperInvariant():p.Kind=="button"?"Драйвер: "+Drive(p.Pin).ToUpperInvariant():"ADC0 / PA2";
+                label.Text=p.Pin==0?"Нет соединения":models.ContainsKey(p)?models[p].Status:p.Kind=="led"?"● LED: "+v.ToUpperInvariant():p.Kind=="button"?"Драйвер: "+Drive(p.Pin).ToUpperInvariant():p.Kind=="distance"?"Расстояние, мм / ADC0":"ADC0 / PA2";
                 label.ForeColor=p.Kind=="led"&&v=="1"?Color.Green:v=="x"?Color.Red:Color.DimGray;
             }
             Invalidate();
@@ -537,7 +543,7 @@ namespace VeloxEmu
             var d=new JavaScriptSerializer().Deserialize<LabDocument>(File.ReadAllText(path));
             if(d==null||d.Version!=2||d.Parts==null||d.Parts.Count>24||!Valid(d.ChipX)||!Valid(d.ChipY))throw new InvalidDataException("Нужен стенд формата 2.");
             foreach(var p in d.Parts)
-                if(p==null||!new[]{"temperature","pot","led","button","motor","meter"}.Contains(p.Kind)||!Valid(p.X)||!Valid(p.Y)||!Allowed(p).Contains(p.Pin)||p.Value<0||p.Value>(p.Kind=="temperature"?500:p.Kind=="pot"?1023:0))
+                if(p==null||!new[]{"temperature","pot","led","button","motor","meter","distance"}.Contains(p.Kind)||!Valid(p.X)||!Valid(p.Y)||!Allowed(p).Contains(p.Pin)||p.Value<0||p.Value>(p.Kind=="temperature"?500:p.Kind=="pot"?1023:p.Kind=="distance"?1000:0))
                     throw new InvalidDataException("Некорректный компонент.");
             if(d.Parts.Where(p=>Source(p)&&p.Pin!=0).GroupBy(p=>p.Pin).Any(g=>g.Count()>1))throw new InvalidDataException("Конфликт источников.");
             foreach(var panel in views.Values){Controls.Remove(panel);panel.Dispose();}
@@ -649,10 +655,10 @@ namespace VeloxEmu
             labTab.Controls.Add(canvas);
             var toolbar=Flow();toolbar.Dock=DockStyle.Top;toolbar.Height=43;labTab.Controls.Add(toolbar);toolbar.BringToFront();
             var save=B("Сохранить",110);var open=B("Открыть стенд",140);
-            var palette=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=130};palette.Items.AddRange(new object[]{"Термодатчик","Потенциометр","Светодиод","Кнопка","DC двигатель","PWM / GPIO"});palette.SelectedIndex=2;
+            var palette=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=130};palette.Items.AddRange(new object[]{"Термодатчик","Потенциометр","Светодиод","Кнопка","DC двигатель","PWM / GPIO","Датчик расстояния"});palette.SelectedIndex=2;
             var addPart=B("Добавить",95);
             toolbar.Controls.AddRange(new Control[]{save,open,palette,addPart,L("Монтаж: закройте сессию.")});
-            addPart.Click+=delegate{canvas.AddPart(new[]{"temperature","pot","led","button","motor","meter"}[palette.SelectedIndex]);};
+            addPart.Click+=delegate{canvas.AddPart(new[]{"temperature","pot","led","button","motor","meter","distance"}[palette.SelectedIndex]);};
             canvas.Input=async delegate(Dictionary<string,object> request){await QueueInput(request);};
             save.Click+=delegate{try{using(var d=new SaveFileDialog{Filter="Стенд JSON|*.json",DefaultExt="json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.SaveLayout(d.FileName);}catch(Exception ex){Error(ex);}};
             open.Click+=delegate{try{using(var d=new OpenFileDialog{Filter="Стенд JSON|*.json"})if(d.ShowDialog(this)==DialogResult.OK)canvas.LoadLayout(d.FileName);}catch(Exception ex){Error(ex);}};
