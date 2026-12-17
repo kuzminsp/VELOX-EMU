@@ -1,0 +1,44 @@
+name: Refresh web dependency lock
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/refresh-web-lock.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "24"
+      - name: Resolve patched dependencies
+        working-directory: web
+        run: |
+          npm install --package-lock-only --ignore-scripts --save-exact --save-dev vite@8.4.4
+          npm audit fix --package-lock-only --ignore-scripts
+          npm ci --ignore-scripts
+          npm audit --audit-level=high
+      - name: Publish candidate manifests
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: web-lock-candidate
+          path: |
+            web/package.json
+            web/package-lock.json
+          if-no-files-found: error
+      - name: Build WASI component and verify browser compatibility
+        working-directory: web
+        run: |
+          rustup target add wasm32-wasip2
+          npm run build:component
+          npm run test:component
+          npm run transpile
+          npm run build:site
