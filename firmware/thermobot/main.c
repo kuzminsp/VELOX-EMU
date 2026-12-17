@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+typedef unsigned int u32;
+#define MMIO(a) (*(volatile u32 *)(a))
+#ifndef SPONTANEOUS
+#define SPONTANEOUS 0
+#endif
+struct observation {u32 magic,version,mode,epochs,input0,input1,comfort,output0,output1,rng;};
+__attribute__((section(".observation"))) volatile struct observation obs;
+static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
+static u32 sample(u32 channel){
+    MMIO(0x40012434)=channel;
+    MMIO(0x40012408)=0x00400001;
+    return MMIO(0x4001244c)&1023u;
+}
+static u32 comfort(u32 x){
+    u32 deficit=x<471u?471u-x:x>511u?x-511u:0u;
+    return deficit>=200u?0u:1000u-((deficit<<2)+deficit);
+}
+static void emit(u32 a,u32 b){
+    for(u32 frame=0;frame<32u;frame++)
+        for(u32 phase=0;phase<16u;phase++){
+            u32 pins=(phase<a?2u:0u)|(phase<b?16u:0u);
+            MMIO(0x40011010)=pins;
+            MMIO(0x40011014)=18u^pins;
+        }
+}
+void main(void){
+    MMIO(0x40021018)|=0x210u;
+    MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
+    MMIO(0x40011014)=18u;
+    obs.magic=0x54424f54u;obs.version=1;obs.mode=SPONTANEOUS;
+    obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
+    for(;;){
+        obs.input0=sample(0);obs.input1=sample(1);
+        obs.comfort=comfort(obs.input0);
+#if SPONTANEOUS
+        obs.rng=random_word(obs.rng);
+        obs.output0=obs.rng&15u;obs.output1=(obs.rng>>8)&15u;
+#endif
+        emit(obs.output0,obs.output1);
+        obs.epochs++;
+    }
+}

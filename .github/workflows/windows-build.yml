@@ -21,7 +21,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  thermobot-firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install RV32E compiler
+        run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
+      - name: Build both native firmware variants
+        run: bash firmware/thermobot/build.sh out
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: thermobot-native-firmware
+          path: firmware/thermobot/out/
+          if-no-files-found: error
+
   windows-x64:
+    needs: thermobot-firmware
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -152,6 +170,34 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Desktop self-test failed" }
           if (-not (Select-String -Path $report -SimpleMatch 'PASS:' -Quiet)) { throw "Desktop self-test did not report PASS" }
+
+      - name: Download ThermoBot firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: thermobot-native-firmware
+          path: dist/thermobot
+
+      - name: Verify native birth experiment
+        shell: pwsh
+        run: |
+          $results=@{}
+          foreach ($mode in @('passive','spontaneous')) {
+            $config=@{Firmware="thermobot/thermobot-$mode.bin";Output="birth-$mode";Instructions=200000;TicksPerSecond=100000;Obstacles=$false;Repeat=2;Trace=$false;ObserveThermobot=$true}
+            $config | ConvertTo-Json | Set-Content dist/birth.json
+            & dist/VELOX-Experiment.exe dist/birth.json
+            if ($LASTEXITCODE -ne 0) { throw "Birth experiment failed: $mode" }
+            $r=Get-Content "dist/birth-$mode/summary.json" -Raw | ConvertFrom-Json
+            foreach ($trial in $r) {
+              if ($trial.instructions -ne 200000 -or $trial.observation.epochs -lt 2 -or $trial.observation.magic -ne 1413631828) { throw "Guest did not execute correctly: $mode" }
+              if ($trial.observation.comfort -gt 1000 -or $trial.observation.input0 -gt 1023 -or $trial.observation.input1 -gt 1023) { throw "Invalid guest observation" }
+            }
+            if ($r[0].travel_mm -ne $r[1].travel_mm -or $r[0].observation.rng -ne $r[1].observation.rng) { throw "Birth experiment not repeatable" }
+            $results[$mode]=$r[0]
+          }
+          if ($results.passive.travel_mm -ne 0 -or $results.passive.observation.mode -ne 0 -or $results.spontaneous.travel_mm -le 0 -or $results.spontaneous.observation.mode -ne 1) { throw "Control group comparison failed" }
+          $results | ConvertTo-Json -Depth 8 | Set-Content dist/THERMOBOT-BIRTH.json
+          Remove-Item dist/birth-passive,dist/birth-spontaneous -Recurse -Force
+          Remove-Item dist/birth.json
 
       - name: Verify repeatable headless experiment
         shell: pwsh

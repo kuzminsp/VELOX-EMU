@@ -20,6 +20,7 @@ namespace VeloxEmu
         public bool VarySeed {get;set;}
         public bool? Trace {get;set;}
         public WorldConfig World {get;set;}
+        public bool ObserveThermobot {get;set;}
     }
     static class Experiment
     {
@@ -77,7 +78,16 @@ namespace VeloxEmu
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
-                    var summary=new {trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    object observation=null;
+                    if(c.ObserveThermobot){
+                        byte[] bytes=live.Memory(0x20000000UL,40);
+                        var fields=new[]{"magic","version","mode","epochs","input0","input1","comfort","output0","output1","rng"};
+                        var values=new Dictionary<string,uint>();
+                        for(int j=0;j<fields.Length;j++)values[fields[j]]=BitConverter.ToUInt32(bytes,j*4);
+                        if(values["magic"]!=0x54424f54u||values["version"]!=1)throw new InvalidDataException("ThermoBot observer signature mismatch");
+                        observation=values;
+                    }
+                    var summary=new {observation=observation,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);
