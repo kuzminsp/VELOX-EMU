@@ -166,6 +166,34 @@ jobs:
             if ($r[0].$key -ne $r[1].$key) { throw "Non-repeatable metric: $key" }
           }
           if (-not (Test-Path (Join-Path $r[0].directory 'robot.csv'))) { throw "Missing CSV" }
+          $config.Output='headless-varied'
+          $config.Trace=$false
+          $config.Seed=12345
+          $config.VarySeed=$true
+          $config.World=@{Width=1200;Height=900;RandomStart=$true;RandomField=$true;RandomObstacles=3}
+          $config | ConvertTo-Json -Depth 6 | Set-Content dist/test-experiment.json
+          & dist/VELOX-Experiment.exe dist/test-experiment.json
+          if ($LASTEXITCODE -ne 0) { throw "Varied experiment failed" }
+          $v=Get-Content dist/headless-varied/summary.json -Raw | ConvertFrom-Json
+          if ($v.Count -ne 2 -or $v[0].seed -ne 12345 -or $v[1].seed -ne 12346) { throw "Seed sequence invalid" }
+          if ($v[0].initial.x_mm -eq $v[1].initial.x_mm -or $v[0].initial.gradient_x -eq $v[1].initial.gradient_x) { throw "World did not vary" }
+          foreach ($trial in $v) {
+            if ($trial.instructions -ne 20000 -or $trial.initial.rectangles.Count -ne 5) { throw "Invalid varied world" }
+            if (Test-Path (Join-Path $trial.directory 'live.vcd')) { throw "Trace was not disabled" }
+            if (-not (Test-Path (Join-Path $trial.directory 'world.json'))) { throw "Missing world manifest" }
+          }
+          $config.Output='headless-replay'
+          $config | ConvertTo-Json -Depth 6 | Set-Content dist/test-experiment.json
+          & dist/VELOX-Experiment.exe dist/test-experiment.json
+          if ($LASTEXITCODE -ne 0) { throw "Replay experiment failed" }
+          $replay=Get-Content dist/headless-replay/summary.json -Raw | ConvertFrom-Json
+          for ($i=0;$i -lt 2;$i++) {
+            if (($v[$i].initial | ConvertTo-Json -Depth 8 -Compress) -ne ($replay[$i].initial | ConvertTo-Json -Depth 8 -Compress)) { throw "World replay mismatch" }
+            foreach ($key in @('ticks','seconds','x_mm','y_mm','heading_rad','travel_mm','comfort_seconds','contact_seconds')) {
+              if ($v[$i].$key -ne $replay[$i].$key) { throw "Replay metric mismatch: $key" }
+            }
+          }
+          Remove-Item dist/headless-varied,dist/headless-replay -Recurse -Force
           Remove-Item dist/headless-test -Recurse -Force
           Remove-Item dist/test-experiment.json
 

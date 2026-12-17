@@ -16,6 +16,10 @@ namespace VeloxEmu
         public int TicksPerSecond {get;set;}
         public bool Obstacles {get;set;}
         public int Repeat {get;set;}
+        public int Seed {get;set;}
+        public bool VarySeed {get;set;}
+        public bool? Trace {get;set;}
+        public WorldConfig World {get;set;}
     }
     static class Experiment
     {
@@ -43,9 +47,12 @@ namespace VeloxEmu
             var summaries=new List<object>();
             for(int i=0;i<c.Repeat;i++)
             {
-                var world=new RobotWorld();world.Configure(c.Obstacles);
-                using(var live=new LiveSession(firmware,root))
+                int seed=unchecked(c.Seed+(c.VarySeed?i:0));
+                var world=new RobotWorld();world.Configure(c.Obstacles,c.World,seed);
+                var initial=new {seed=seed,width=world.Width,height=world.Height,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,temp_c=world.Temperature,distance_mm=world.Distance,temperature_base=world.BaseTemperature,gradient_x=world.GradientX,gradient_y=world.GradientY,wave=world.Wave,rectangles=world.Obstacles.ConvertAll(rect=>new double[]{rect.X,rect.Y,rect.Width,rect.Height})};
+                using(var live=new LiveSession(firmware,root,c.Trace??true))
                 {
+                    File.WriteAllText(Path.Combine(live.DirectoryPath,"world.json"),json.Serialize(initial),Encoding.UTF8);
                     Sensors(live,world);
                     var left=Read(live,"PC1");var right=Read(live,"PC4");
                     ulong ticks=LiveSession.U64(live.State,"ticks"),remaining=(ulong)c.Instructions;
@@ -70,7 +77,7 @@ namespace VeloxEmu
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
-                    var summary=new {trial=i+1,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    var summary=new {trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);

@@ -29,14 +29,14 @@ namespace VeloxEmu
             for (int i = 0; i < pairs.Length; i += 2) d.Add((string)pairs[i], pairs[i + 1]);
             return d;
         }
-        public LiveSession(string image, string root)
+        public LiveSession(string image, string root, bool trace=true)
         {
             image = Path.GetFullPath(image);
             if (!File.Exists(image)) throw new FileNotFoundException("Прошивка не найдена", image);
             DirectoryPath = Path.Combine(root, "live-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6));
             Directory.CreateDirectory(DirectoryPath);
-            TracePath = Path.Combine(DirectoryPath, "live.vcd");
-            var start = new ProcessStartInfo(Runner.Exe, "velox-session --image " + Runner.Quote(image) + " --vcd " + Runner.Quote(TracePath));
+            TracePath = trace?Path.Combine(DirectoryPath, "live.vcd"):null;
+            var start = new ProcessStartInfo(Runner.Exe, "velox-session --image " + Runner.Quote(image) + (trace?" --vcd "+Runner.Quote(TracePath):""));
             start.WorkingDirectory = Runner.Home; start.UseShellExecute = false; start.CreateNoWindow = true;
             start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
             start.StandardOutputEncoding = Encoding.UTF8; start.StandardErrorEncoding = Encoding.UTF8;
