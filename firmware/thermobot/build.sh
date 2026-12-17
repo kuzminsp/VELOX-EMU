@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="${1:-out}"
 mkdir -p "$out"
-for mode in passive spontaneous associative predictive control adaptive context-control context-global contextual; do
- flag=0; assoc=0; pred=0; policy=0; adaptive=0; ctx=0; ctxmode=0
+for mode in passive spontaneous associative predictive control adaptive context-control context-global contextual td-control td-immediate td-delayed; do
+ flag=0; assoc=0; pred=0; policy=0; adaptive=0; ctx=0; ctxmode=0; td=0; tdmode=0
  if [[ "$mode" != passive ]]; then flag=1; fi
  if [[ "$mode" == associative || "$mode" == predictive || "$mode" == control || "$mode" == adaptive ]]; then assoc=1; fi
  if [[ "$mode" == predictive || "$mode" == control || "$mode" == adaptive ]]; then pred=1; fi
@@ -13,7 +13,10 @@ for mode in passive spontaneous associative predictive control adaptive context-
  if [[ "$mode" == context-* || "$mode" == contextual ]]; then assoc=1; pred=1; policy=1; ctx=1; fi
  if [[ "$mode" == context-global ]]; then ctxmode=1; fi
  if [[ "$mode" == contextual ]]; then ctxmode=2; fi
- riscv64-unknown-elf-gcc -march=rv32ec_zicsr -mabi=ilp32e -Os -ffreestanding -fno-builtin -fno-pic -msmall-data-limit=0 -nostdlib -nostartfiles -Wl,--build-id=none,-T,link.ld,-Map,"$out/thermobot-$mode.map" -DSPONTANEOUS="$flag" -DASSOCIATIVE="$assoc" -DPREDICTIVE="$pred" -DPOLICY="$policy" -DADAPTIVE="$adaptive" -DCONTEXTUAL="$ctx" -DCONTEXT_MODE="$ctxmode" start.S main.c -o "$out/thermobot-$mode.elf"
+ if [[ "$mode" == td-* ]]; then assoc=1; pred=1; policy=1; td=1; fi
+ if [[ "$mode" == td-immediate ]]; then tdmode=1; fi
+ if [[ "$mode" == td-delayed ]]; then tdmode=2; fi
+ riscv64-unknown-elf-gcc -march=rv32ec_zicsr -mabi=ilp32e -Os -ffreestanding -fno-builtin -fno-pic -msmall-data-limit=0 -nostdlib -nostartfiles -Wl,--build-id=none,-T,link.ld,-Map,"$out/thermobot-$mode.map" -DSPONTANEOUS="$flag" -DASSOCIATIVE="$assoc" -DPREDICTIVE="$pred" -DPOLICY="$policy" -DADAPTIVE="$adaptive" -DCONTEXTUAL="$ctx" -DCONTEXT_MODE="$ctxmode" -DTD="$td" -DTD_MODE="$tdmode" start.S main.c -o "$out/thermobot-$mode.elf"
  riscv64-unknown-elf-objcopy -O binary "$out/thermobot-$mode.elf" "$out/thermobot-$mode.bin"
  riscv64-unknown-elf-size "$out/thermobot-$mode.elf"
  test "$(wc -c < "$out/thermobot-$mode.bin")" -le 16384

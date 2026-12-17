@@ -71,3 +71,25 @@ Markov state, nor does range implement obstacle avoidance. No advantage assumed.
 Observer version 5 adds 416 bytes at 0x200001d4 (468-byte prefix unchanged),
 total static RAM 884 bytes. Context counters and cells are not atomic on
 arbitrary instruction stops. The experiment tolerates a partial last transition.
+
+## 0.8.2: delayed reward / temporal difference
+Version 6 modes 9 (td-control), 10 (td-immediate), 11 (td-delayed), all use
+nine observable states (cold/comfortable/hot times previous temperature trend)
+and 16 identical motor action pairs. The 0.8.1 context memory is replaced, not
+added to. Global associations and prediction records remain diagnostics.
+Innate reward = 16*(previous thermal deficit - current thermal deficit) + 8
+when inside comfort. This shapes behaviour but never supplies a movement label.
+Tabular Q-learning updates the previous state/action after observing the next
+state: Q += (r + gamma*max(Qnext) - Q)/4 with bounded signed Q4 values and
+a minimum one-unit step for nonzero residuals. Bootstrap considers sampled
+actions only. Immediate learner uses gamma=0; delayed and random use gamma=7/8.
+Random computes values but never acts on them. Learners exploit the best
+sampled action with 75% probability, explore 25%, and fall back when no action
+is sampled in that state. This is a partially observed task: no position,
+heading, obstacle policy or explicit trajectory plan. Q learning may not
+converge in this representation. No performance advantage assumed.
+Version 6 adds 464 bytes at 0x200001d4 (same address as version 5 context,
+mutually exclusive): eight 32-bit telemetry words, 144 signed 16-bit Q values,
+144 saturating byte visit counts. 932 bytes total static RAM, 1116 stack
+reserve. Counters are non-atomic at arbitrary stops. Paired tests compare
+random, immediate and delayed within the same 30s simulated budgets.

@@ -37,6 +37,8 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/policy_test.c -o /tmp/policy-test && /tmp/policy-test
       - name: Test context statistics and Q4 action selection on host
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/context_test.c -o /tmp/context-test && /tmp/context-test
+      - name: Test TD reward propagation and bounded values on host
+        run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/td_test.c -o /tmp/td-test && /tmp/td-test
       - name: Build native firmware variants
         run: bash firmware/thermobot/build.sh out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -254,6 +256,10 @@ jobs:
       - name: Compare contextual and global forecasts with random control
         shell: pwsh
         run: ./firmware/thermobot/compare-context.ps1
+
+      - name: Compare delayed reward against immediate reward and random control
+        shell: pwsh
+        run: ./firmware/thermobot/compare-td.ps1
 
       - name: Verify repeatable headless experiment
         shell: pwsh

@@ -78,13 +78,13 @@ namespace VeloxEmu
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
-                    object observation=null, associations=null, prediction=null, policy=null, context=null;
+                    object observation=null, associations=null, prediction=null, policy=null, context=null, td=null;
                     if(c.ObserveThermobot){
                         byte[] bytes=live.Memory(0x20000000UL,40);
                         var fields=new[]{"magic","version","mode","epochs","input0","input1","comfort","output0","output1","rng"};
                         var values=new Dictionary<string,uint>();
                         for(int j=0;j<fields.Length;j++)values[fields[j]]=BitConverter.ToUInt32(bytes,j*4);
-                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>5))throw new InvalidDataException("ThermoBot observer signature mismatch");
+                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>6))throw new InvalidDataException("ThermoBot observer signature mismatch");
                         observation=values;
                         if(values["version"]>=2){
                             byte[] mem=live.Memory(0x20000028UL,268);
@@ -125,8 +125,14 @@ namespace VeloxEmu
                             }
                             context=new {samples=BitConverter.ToUInt32(p,0),occupied=BitConverter.ToUInt32(p,4),scored=BitConverter.ToUInt32(p,8),error_context_q4=BitConverter.ToUInt32(p,12),error_global_q4=BitConverter.ToUInt32(p,16),context_used=BitConverter.ToUInt32(p,20),last_context=BitConverter.ToUInt32(p,24),last_selected=BitConverter.ToUInt32(p,28),bins=bins};
                         }
+                        if(values["version"]==6){
+                            byte[] p=live.Memory(0x200001d4UL,464);
+                            var cells=new List<object>();
+                            for(int j=0;j<144;j++)cells.Add(new {state=j/16,action=j%16,q4=BitConverter.ToInt16(p,32+j*2),visits=p[320+j]});
+                            td=new {updates=BitConverter.ToUInt32(p,0),occupied=BitConverter.ToUInt32(p,4),bootstrap_nonzero=BitConverter.ToUInt32(p,8),total_reward_q4=BitConverter.ToInt32(p,12),last_reward_q4=BitConverter.ToInt32(p,16),last_bootstrap_q4=BitConverter.ToInt32(p,20),last_state=BitConverter.ToUInt32(p,24),last_action=BitConverter.ToUInt32(p,28),cells=cells};
+                        }
                     }
-                    var summary=new {observation=observation,associations=associations,prediction=prediction,policy=policy,context=context,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    var summary=new {observation=observation,associations=associations,prediction=prediction,policy=policy,context=context,td=td,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);
