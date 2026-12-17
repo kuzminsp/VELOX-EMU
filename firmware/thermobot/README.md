@@ -17,3 +17,16 @@ Software PWM is instruction-timed, not calibrated to real time or linear duty.
 
 ## 0.7.0: associative memory
 Third firmware `thermobot-associative` retains spontaneous output selection and learns statistics only. On each cycle after the first, it attributes sensor and comfort deltas to the preceding output pair, quantized into 4x4 bins. Each bin holds count and three signed sums. At count 255 the statistics halve to avoid unbounded growth. This is a coarse marginal association, not proof of causality or a state-conditioned model. No memory-derived decisions yet. Version 2 observation retains the 40-byte prefix, followed by a 268-byte memory record. Reset clears memory; no persistence between lives. Host observation reads these records after execution, without influencing the policy. Instruction overhead can change physical timing; comparison at equal instruction budgets is not necessarily equal epoch count.
+
+## 0.7.1: prospective prediction
+The fourth image, thermobot-predictive, uses the same random action selection.
+Before each action it predicts three signed deltas from prior observations in
+the selected output bin. Only then does it actuate. At the next measurement it
+scores this prediction before updating the bin. Unseen bins are counted as cold,
+not included in error comparisons. Absolute error and the zero-change baseline
+are accumulated separately for temperature ADC, range ADC, and comfort; compare
+each channel only on the same scored transitions. No performance advantage is
+assumed. Integer means truncate toward zero. Version 3 adds a 92-byte
+double-buffered prediction report at 0x20000134; only complete scores are
+published. The association record itself remains non-atomic at arbitrary stops.
+Total static RAM is 400 bytes. Neither forecasts nor comfort control motors yet.

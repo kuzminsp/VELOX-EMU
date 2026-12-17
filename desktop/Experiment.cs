@@ -78,15 +78,15 @@ namespace VeloxEmu
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
-                    object observation=null, associations=null;
+                    object observation=null, associations=null, prediction=null;
                     if(c.ObserveThermobot){
                         byte[] bytes=live.Memory(0x20000000UL,40);
                         var fields=new[]{"magic","version","mode","epochs","input0","input1","comfort","output0","output1","rng"};
                         var values=new Dictionary<string,uint>();
                         for(int j=0;j<fields.Length;j++)values[fields[j]]=BitConverter.ToUInt32(bytes,j*4);
-                        if(values["magic"]!=0x54424f54u||(values["version"]!=1&&values["version"]!=2))throw new InvalidDataException("ThermoBot observer signature mismatch");
+                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>3))throw new InvalidDataException("ThermoBot observer signature mismatch");
                         observation=values;
-                        if(values["version"]==2){
+                        if(values["version"]>=2){
                             byte[] mem=live.Memory(0x20000028UL,268);
                             var bins=new List<object>();
                             for(int j=0;j<16;j++){
@@ -95,8 +95,22 @@ namespace VeloxEmu
                             }
                             associations=new {samples=BitConverter.ToUInt32(mem,0),nonzero=BitConverter.ToUInt32(mem,4),occupied=BitConverter.ToUInt32(mem,8),bins=bins};
                         }
+                        if(values["version"]==3){
+                            byte[] p=live.Memory(0x20000134UL,92);
+                            uint active=BitConverter.ToUInt32(p,0);
+                            if(active>1)throw new InvalidDataException("ThermoBot prediction slot invalid");
+                            int offset=4+(int)active*44;
+                            uint scored=BitConverter.ToUInt32(p,offset);
+                            var errors=new uint[3];var baseline=new uint[3];var last=new int[3];
+                            for(int j=0;j<3;j++){
+                                errors[j]=BitConverter.ToUInt32(p,offset+8+j*4);
+                                baseline[j]=BitConverter.ToUInt32(p,offset+20+j*4);
+                                last[j]=BitConverter.ToInt32(p,offset+32+j*4);
+                            }
+                            prediction=new {scored=scored,cold=BitConverter.ToUInt32(p,offset+4),absolute_error=errors,zero_baseline_error=baseline,last_prediction=last,channels=new[]{"temperature_adc","range_adc","comfort"}};
+                        }
                     }
-                    var summary=new {observation=observation,associations=associations,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    var summary=new {observation=observation,associations=associations,prediction=prediction,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);

@@ -8,6 +8,7 @@ on:
       - ".github/workflows/windows-build.yml"
       - "crates/**"
       - "desktop/**"
+      - "firmware/**"
       - "VERSION"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -30,7 +31,9 @@ jobs:
           persist-credentials: false
       - name: Install RV32E compiler
         run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
-      - name: Build both native firmware variants
+      - name: Test prediction arithmetic on host
+        run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/prediction_test.c -o /tmp/prediction-test && /tmp/prediction-test
+      - name: Build native firmware variants
         run: bash firmware/thermobot/build.sh out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -219,6 +222,26 @@ jobs:
           $r[0] | ConvertTo-Json -Depth 8 | Set-Content dist/THERMOBOT-MEMORY.json
           Remove-Item dist/association-test -Recurse -Force
           Remove-Item dist/association.json
+
+      - name: Verify prospective guest prediction
+        shell: pwsh
+        run: |
+          $config=@{Firmware='thermobot/thermobot-predictive.bin';Output='prediction-test';Instructions=750000;TicksPerSecond=100000;Obstacles=$false;Repeat=2;Trace=$false;ObserveThermobot=$true}
+          $config | ConvertTo-Json | Set-Content dist/prediction.json
+          & dist/VELOX-Experiment.exe dist/prediction.json
+          if ($LASTEXITCODE -ne 0) { throw "Prediction experiment failed" }
+          $r=Get-Content dist/prediction-test/summary.json -Raw | ConvertFrom-Json
+          if ($r.Count -ne 2) { throw "Missing prediction trials" }
+          foreach ($trial in $r) {
+            $p=$trial.prediction
+            if ($trial.observation.version -ne 3 -or $trial.observation.mode -ne 3 -or $p.scored -lt 20 -or $p.cold -lt 4 -or $p.cold -gt 16) { throw "Guest did not generate predictions" }
+            if ([Math]::Abs([long]($p.scored+$p.cold)-[long]$trial.associations.samples) -gt 1) { throw "Prediction accounting mismatch" }
+            if ($p.absolute_error.Count -ne 3 -or $p.zero_baseline_error.Count -ne 3 -or $p.zero_baseline_error[0] -eq 0) { throw "Invalid error metrics" }
+          }
+          if (($r[0].prediction | ConvertTo-Json -Depth 8 -Compress) -ne ($r[1].prediction | ConvertTo-Json -Depth 8 -Compress)) { throw "Prediction not repeatable" }
+          $r[0] | ConvertTo-Json -Depth 8 | Set-Content dist/THERMOBOT-PREDICTION.json
+          Remove-Item dist/prediction-test -Recurse -Force
+          Remove-Item dist/prediction.json
 
       - name: Verify repeatable headless experiment
         shell: pwsh
