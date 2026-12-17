@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/windows-build.yml"
       - "crates/**"
+      - "desktop/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -79,13 +80,35 @@ jobs:
           }
           Write-Host 'CH32V003 native-image smoke test passed'
 
+      - name: Build Windows desktop frontend
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw ".NET Framework C# compiler not found" }
+          & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /out:dist/VELOX-EMU.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll desktop/VeloxEmu.cs
+          if ($LASTEXITCODE -ne 0) { throw "Windows GUI compilation failed" }
+          Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
+
+      - name: Test Windows desktop frontend with real emulator
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/VELOX-EMU.exe).Path
+          $report = Join-Path (Resolve-Path dist).Path 'GUI-SELF-TEST.txt'
+          $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"' + $report + '"')) -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0 -or -not (Test-Path $report)) { throw "Desktop self-test failed" }
+          if (-not (Select-String -Path $report -SimpleMatch 'PASS:' -Quiet)) { throw "Desktop self-test did not report PASS" }
+
       - name: Package tested executable
         shell: pwsh
         run: |
           Copy-Item target/x86_64-pc-windows-msvc/release/remu.exe dist/remu.exe
           Copy-Item LICENSE, LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_LICENSES.md dist/
-          $hash = (Get-FileHash dist/remu.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  remu.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Copy-Item desktop/README.ru.md dist/README-GUI.ru.md
+          Get-ChildItem dist/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
           git rev-parse HEAD | Set-Content -Encoding ascii dist/BUILD-COMMIT.txt
 
       - name: Upload verified Windows package
