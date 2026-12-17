@@ -111,9 +111,15 @@ impl TraceSink for LiveTrace {
                     for &(port, bit, name) in package_pad(physical).expect("known package pin") {
                         let bank = format!("board.ch32v003.gpio{}.", port.to_ascii_lowercase());
                         if let Some(leaf) = path.strip_prefix(&bank) {
-                            if (leaf == format!("pin{bit}") || leaf == format!("pin{bit}.resolved") || leaf == format!("pin{bit}.level")) && descriptor.width == 1 {
-                                let level = registry.value(descriptor.id).and_then(|v| v.bit(0)).unwrap_or(Logic::Z);
-                                self.pads.insert(descriptor.id, (name.to_owned(), GpioStats::new(level)));
+                            if leaf == format!("pin{bit}") && descriptor.width == 1 {
+                                let level = registry
+                                    .value(descriptor.id)
+                                    .and_then(|v| v.bit(0))
+                                    .unwrap_or(Logic::Z);
+                                self.pads.insert(
+                                    descriptor.id,
+                                    (name.to_owned(), GpioStats::new(level)),
+                                );
                             }
                         }
                     }
@@ -385,12 +391,20 @@ pub(super) fn serve(args: &SessionArgs) -> Result<(), Box<dyn Error>> {
         }
     }
     let mut trace = LiveTrace {
-        writer: args.vcd.as_ref().map(File::create).transpose()?.map(|file| VcdWriter::new(file, Timescale::Nanosecond)),
+        writer: args
+            .vcd
+            .as_ref()
+            .map(File::create)
+            .transpose()?
+            .map(|file| VcdWriter::new(file, Timescale::Nanosecond)),
         started: false,
         pads: std::collections::BTreeMap::new(),
     };
     let hub = machine.signal_hub();
     hub.with_registry(|registry| trace.begin(registry))?;
+    if trace.pads.len() != 9 {
+        return Err("CH32V003 GPIO trace registration incomplete".into());
+    }
     let _ = hub.drain_changes();
     trace.finish()?;
     let mut session = Session {
