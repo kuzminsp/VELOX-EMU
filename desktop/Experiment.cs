@@ -78,13 +78,13 @@ namespace VeloxEmu
                             if(!live.Terminal)Sensors(live,world);
                         }
                     }
-                    object observation=null, associations=null, prediction=null;
+                    object observation=null, associations=null, prediction=null, policy=null;
                     if(c.ObserveThermobot){
                         byte[] bytes=live.Memory(0x20000000UL,40);
                         var fields=new[]{"magic","version","mode","epochs","input0","input1","comfort","output0","output1","rng"};
                         var values=new Dictionary<string,uint>();
                         for(int j=0;j<fields.Length;j++)values[fields[j]]=BitConverter.ToUInt32(bytes,j*4);
-                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>3))throw new InvalidDataException("ThermoBot observer signature mismatch");
+                        if(values["magic"]!=0x54424f54u||(values["version"]<1||values["version"]>4))throw new InvalidDataException("ThermoBot observer signature mismatch");
                         observation=values;
                         if(values["version"]>=2){
                             byte[] mem=live.Memory(0x20000028UL,268);
@@ -95,7 +95,7 @@ namespace VeloxEmu
                             }
                             associations=new {samples=BitConverter.ToUInt32(mem,0),nonzero=BitConverter.ToUInt32(mem,4),occupied=BitConverter.ToUInt32(mem,8),bins=bins};
                         }
-                        if(values["version"]==3){
+                        if(values["version"]>=3){
                             byte[] p=live.Memory(0x20000134UL,92);
                             uint active=BitConverter.ToUInt32(p,0);
                             if(active>1)throw new InvalidDataException("ThermoBot prediction slot invalid");
@@ -109,8 +109,15 @@ namespace VeloxEmu
                             }
                             prediction=new {scored=scored,cold=BitConverter.ToUInt32(p,offset+4),absolute_error=errors,zero_baseline_error=baseline,last_prediction=last,channels=new[]{"temperature_adc","range_adc","comfort"}};
                         }
+                        if(values["version"]==4){
+                            byte[] p=live.Memory(0x20000190UL,68);
+                            uint active=BitConverter.ToUInt32(p,0);
+                            if(active>1)throw new InvalidDataException("ThermoBot policy slot invalid");
+                            int offset=4+(int)active*32;
+                            policy=new {steps=BitConverter.ToUInt32(p,offset),random=BitConverter.ToUInt32(p,offset+4),explore=BitConverter.ToUInt32(p,offset+8),exploit=BitConverter.ToUInt32(p,offset+12),fallback=BitConverter.ToUInt32(p,offset+16),proposed=BitConverter.ToUInt32(p,offset+20),selected=BitConverter.ToUInt32(p,offset+24),score=BitConverter.ToInt32(p,offset+28)};
+                        }
                     }
-                    var summary=new {observation=observation,associations=associations,prediction=prediction,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
+                    var summary=new {observation=observation,associations=associations,prediction=prediction,policy=policy,trial=i+1,seed=seed,initial=initial,instructions=LiveSession.U64(live.State,"instructions"),ticks=ticks,seconds=world.Seconds,x_mm=world.X,y_mm=world.Y,heading_rad=world.Heading,travel_mm=world.TravelMm,comfort_seconds=world.ComfortSeconds,discomfort_degree_seconds=world.DiscomfortDegreeSeconds,contact_seconds=world.ContactSeconds,reason=live.Reason,directory=live.DirectoryPath};
                     summaries.Add(summary);
                     File.WriteAllText(Path.Combine(live.DirectoryPath,"summary.json"),json.Serialize(summary),Encoding.UTF8);
                     if(live.Reason.StartsWith("Fault",StringComparison.Ordinal))throw new InvalidOperationException(live.Reason);

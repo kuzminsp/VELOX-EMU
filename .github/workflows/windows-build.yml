@@ -33,6 +33,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf
       - name: Test prediction arithmetic on host
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/prediction_test.c -o /tmp/prediction-test && /tmp/prediction-test
+      - name: Test action selection on host
+        run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/policy_test.c -o /tmp/policy-test && /tmp/policy-test
       - name: Build native firmware variants
         run: bash firmware/thermobot/build.sh out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -242,6 +244,10 @@ jobs:
           $r[0] | ConvertTo-Json -Depth 8 | Set-Content dist/THERMOBOT-PREDICTION.json
           Remove-Item dist/prediction-test -Recurse -Force
           Remove-Item dist/prediction.json
+
+      - name: Compare autonomous policy against matched random control
+        shell: pwsh
+        run: ./firmware/thermobot/compare-policy.ps1
 
       - name: Verify repeatable headless experiment
         shell: pwsh

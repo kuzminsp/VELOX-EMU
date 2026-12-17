@@ -10,11 +10,20 @@ typedef unsigned int u32;
 #ifndef PREDICTIVE
 #define PREDICTIVE 0
 #endif
+#ifndef POLICY
+#define POLICY 0
+#endif
+#ifndef ADAPTIVE
+#define ADAPTIVE 0
+#endif
 #if ASSOCIATIVE
 #include "memory.h"
 #endif
 #if PREDICTIVE
 #include "prediction.h"
+#endif
+#if POLICY
+#include "policy.h"
 #endif
 struct observation {u32 magic,version,mode,epochs,input0,input1,comfort,output0,output1,rng;};
 __attribute__((section(".observation"))) volatile struct observation obs;
@@ -23,6 +32,9 @@ __attribute__((section(".association"))) volatile struct sensor_memory memory;
 #endif
 #if PREDICTIVE
 __attribute__((section(".prediction"))) volatile struct prediction_report prediction;
+#endif
+#if POLICY
+__attribute__((section(".policy"))) volatile struct policy_report policy;
 #endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
@@ -46,7 +58,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -56,6 +68,9 @@ void main(void){
     prediction_reset(&prediction);
     int predicted[3]={0,0,0};u32 known=0;
     #endif
+#if POLICY
+    policy_reset(&policy);
+#endif
     for(;;){
         u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
 #if ASSOCIATIVE
@@ -74,7 +89,16 @@ void main(void){
         obs.input0=current0;obs.input1=current1;obs.comfort=current_comfort;
 #if SPONTANEOUS
         obs.rng=random_word(obs.rng);
+#if POLICY
+        // Both control and adaptive images compute the same candidates.
+        // Only adaptive mode is allowed to act on the learned prediction.
+        struct choice chosen=choose_action(&memory,current0,obs.rng,obs.mode==5);
+        policy_record(&policy,chosen);
+        obs.output0=motor_level(chosen.selected&3u);
+        obs.output1=motor_level(chosen.selected>>2);
+#else
         obs.output0=obs.rng&15u;obs.output1=(obs.rng>>8)&15u;
+#endif
 #endif
 #if PREDICTIVE
         known=predict(&memory,obs.output0,obs.output1,predicted);

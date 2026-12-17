@@ -56,6 +56,7 @@ namespace VeloxEmu
         public bool Contact {get;private set;}
         public double TravelMm {get;private set;}
         public double ComfortSeconds {get;private set;}
+        public double DiscomfortDegreeSeconds {get;private set;}
         public double ContactSeconds {get;private set;}
         public readonly List<RectangleF> Obstacles=new List<RectangleF>();
         public readonly List<PointF> Trail=new List<PointF>();
@@ -110,7 +111,7 @@ namespace VeloxEmu
         static double RayBox(double x,double y,double dx,double dy,RectangleF r){double lo=0,hi=double.PositiveInfinity; if(!Slab(x,dx,r.Left,r.Right,ref lo,ref hi)||!Slab(y,dy,r.Top,r.Bottom,ref lo,ref hi))return double.PositiveInfinity;return lo;}
         static bool Slab(double p,double v,double a,double b,ref double lo,ref double hi){if(Math.Abs(v)<1e-9)return p>=a&&p<=b;double u=(a-p)/v,w=(b-p)/v;lo=Math.Max(lo,Math.Min(u,w));hi=Math.Min(hi,Math.Max(u,w));return hi>=lo;}
         public RobotWorld(){Configure(false);}
-        public void Reset(){X=startX;Y=startY;Heading=startHeading;Left=Right=Seconds=TravelMm=ComfortSeconds=ContactSeconds=0;Contact=false;Trail.Clear();Trail.Add(new PointF((float)X,(float)Y));}
+        public void Reset(){X=startX;Y=startY;Heading=startHeading;Left=Right=Seconds=TravelMm=ComfortSeconds=DiscomfortDegreeSeconds=ContactSeconds=0;Contact=false;Trail.Clear();Trail.Add(new PointF((float)X,(float)Y));}
         public static double TemperatureAt(double x,double y)
         {return 16+14*x/Side+2*Math.Sin(2*Math.PI*y/Side);}
         public double FieldAt(double x,double y){return BaseTemperature+GradientX*x/Width+GradientY*y/Height+Wave*Math.Sin(2*Math.PI*y/Height);}
@@ -151,7 +152,8 @@ namespace VeloxEmu
                 bool hit=nx<Radius||nx>Width-Radius||ny<Radius||ny>Height-Radius;
                 nx=Math.Max(Radius,Math.Min(Width-Radius,nx));ny=Math.Max(Radius,Math.Min(Height-Radius,ny));
                 if(Blocked(nx,ny))hit=true;else{TravelMm+=Math.Sqrt((nx-X)*(nx-X)+(ny-Y)*(ny-Y));X=nx;Y=ny;}
-                if(hit){Contact=true;ContactSeconds+=dt;}if(Temperature>=23&&Temperature<=25)ComfortSeconds+=dt;
+                if(hit){Contact=true;ContactSeconds+=dt;}double temperature=Temperature;if(temperature>=23&&temperature<=25)ComfortSeconds+=dt;
+                DiscomfortDegreeSeconds+=Math.Max(0,Math.Max(23-temperature,temperature-25))*dt;
                 Heading=Math.Atan2(Math.Sin(next),Math.Cos(next));
             }
             Seconds+=seconds;

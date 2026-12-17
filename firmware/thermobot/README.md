@@ -30,3 +30,25 @@ assumed. Integer means truncate toward zero. Version 3 adds a 92-byte
 double-buffered prediction report at 0x20000134; only complete scores are
 published. The association record itself remains non-atomic at arbitrary stops.
 Total static RAM is 400 bytes. Neither forecasts nor comfort control motors yet.
+
+## 0.8.0: prediction-driven choice
+Two matched variants: control and adaptive. Both acquire associations, forecast
+before acting, use the same discrete output pairs (0,5,10,15 per motor), and
+compute a candidate for each sufficiently sampled action (at least two samples).
+The adaptive variant selects the candidate predicted to reduce distance from the
+innate comfort interval 471..511 ADC codes, with a weak motor effort penalty;
+25% of eligible decisions remain random. Before any adequately sampled action,
+it explores randomly. The control variant always chooses a random action, while
+still computing and reporting the candidate. Decisions depend only on current
+temperature, learnt action statistics and the guest PRNG, not world geometry.
+The memory is still marginal: directional changes and previous observations
+can confound predictions. There is no obstacle avoidance policy, position map,
+or persistence. Forward-only actuator limitations and instruction-timed PWM
+remain. No specific success rate is assumed.
+Observer version 4: mode 4 = control, mode 5 = adaptive, previous 400 bytes
+unchanged; 68-byte double-buffered decision report at 0x20000190. Static RAM
+468 bytes, leaving 1580 bytes for stack/future work.
+Paired trials use the same world manifests and instruction budgets, not equal
+numbers of action epochs. Host reports time in comfort, integrated thermal
+discomfort in degree-seconds, collision time and travel. The test establishes
+valid execution and use of learned scores, not superiority across environments.
