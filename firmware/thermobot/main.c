@@ -52,6 +52,15 @@ typedef unsigned int u32;
 #ifndef BODY_USE
 #define BODY_USE 0
 #endif
+#ifndef TRUST_MODEL
+#define TRUST_MODEL 0
+#endif
+#ifndef TRUST_MODE
+#define TRUST_MODE 0
+#endif
+#if TRUST_MODEL
+#include "trust.h"
+#endif
 #if BODY_MODEL
 #include "body.h"
 #endif
@@ -118,6 +127,9 @@ __attribute__((section(".trace_memory"))) volatile struct trace_memory trace;
 #if BODY_MODEL
 __attribute__((section(".body_memory"))) volatile struct body_memory body;
 #endif
+#if TRUST_MODEL
+__attribute__((section(".trust_memory"))) volatile struct trust_memory trust;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -166,7 +178,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=BODY_MODEL?(18+BODY_USE):TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=TRUST_MODEL?(20+TRUST_MODE):BODY_MODEL?(18+BODY_USE):TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -205,6 +217,9 @@ void main(void){
 #if BODY_MODEL
     body_reset(&body);
 #endif
+#if TRUST_MODEL
+    trust_reset(&trust);
+#endif
 #if PACED
     MMIO(0x4002101c)|=1u;
     MMIO(0x40000000)=0;
@@ -235,6 +250,9 @@ void main(void){
         u32 state=avoid_state(current0,avoid_delta,current1);
 #if SURPRISE
  #if BODY_MODEL
+ #if TRUST_MODEL
+        if(obs.epochs)trust_observe(&trust,&body,&surprise,avoid_previous_action,avoid_delta,(int)current1-(int)avoid_previous1);
+#endif
         if(obs.epochs)body_observe(&body,&surprise,avoid_previous_action,avoid_delta,(int)current1-(int)avoid_previous1);
 #endif
         u32 shock=obs.epochs?surprise_observe(&surprise,avoid_previous_action,avoid_delta):0;
@@ -289,7 +307,11 @@ void main(void){
 #if AVOID
 #if LIFE
 #if BODY_MODEL
+#if TRUST_MODEL
+        struct choice chosen=trust_choose(&trust,&body,&surprise,&avoid,state,current0,current1,obs.rng,exploration_mask,TRUST_MODE);
+#else
         struct choice chosen=body_choose(&body,&surprise,&avoid,state,current0,current1,obs.rng,exploration_mask,BODY_USE);
+#endif
 #else
         struct choice chosen=avoid_choose_rate(&avoid,state,obs.rng,1,exploration_mask);
 #endif

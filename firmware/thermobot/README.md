@@ -240,3 +240,21 @@ This is a marginal sensorimotor model, not an identified physical body or
 multi-step planning. It has no orientation/pose and may confound different
 contexts. Existing Q checkpoint unchanged; predictor volatile. CI compares
 both modes in X/Y reversal worlds and deterministic replay. No benefit assumed.
+
+## 0.9.0: reliability-weighted sensor forecasts
+Modes 20 (control), 21 (fixed guidance), 22 (reliability guidance) share the
+same model, Q updates and TIM2 pacing; all compute both proposals. A 32-byte
+record at 0x200003d8 packs independent temperature/range evidence scores
+[-7,7] into two nibbles per action, plus four counters. Total static RAM
+1016 bytes, 1032 bytes left for stack. Before fitting, on supported normal
+transitions, reward a forecast beating zero change (+1); penalize worse
+(-2); ties move evidence toward zero. Temperature anomalies reset both
+scores for the implicated action. Positive confidence weights the channel's
+predicted reward improvement over zero-change at 1/4, 1/2 or full weight;
+nonpositive disables that channel. Retain residual gates and clamp combined
+bonus to +/-128. Fixed guidance retains v0.8.9 raw bonus for comparison;
+control ignores both proposals. This means calibrated mode changes both
+reliability weighting and zero-change centering. No claim of isolated
+weighting effect or calibrated probability. Both predictors and evidence
+are volatile; Q checkpoint unchanged. Four paired scenarios include X/Y
+reversals, diagonal reversal, static field, plus deterministic replay.

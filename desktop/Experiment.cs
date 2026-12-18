@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -122,7 +123,11 @@ namespace VeloxEmu
                     byte[] blob=ExperienceBlob(mem,44);
                     uint occupied=0;
                     for(int j=0;j<18;j++){uint mask=BitConverter.ToUInt16(mem,620+j*2);for(int b=0;b<16;b++)if((mask&(1u<<b))!=0)occupied++;}
-                    object rates=null, surprise=null, trace=null, body=null;
+                    object rates=null, surprise=null, trace=null, body=null, trust=null;
+                    if(BitConverter.ToUInt32(header,8)>=20){
+                        byte[] z=live.Memory(0x200003d8UL,32);
+                        trust=new {temp_used=BitConverter.ToUInt32(z,16),range_used=BitConverter.ToUInt32(z,20),changes=BitConverter.ToUInt32(z,24),scored=BitConverter.ToUInt32(z,28),confidence=Enumerable.Range(0,16).Select(a=>new {action=a,temp=(z[a]&15)-7,range=(z[a]>>4)-7}).ToArray()};
+                    }
                     if(BitConverter.ToUInt32(header,8)>=18){
                         byte[] z=live.Memory(0x20000374UL,100);
                         body=new {scored=BitConverter.ToUInt32(z,0),error_temp=BitConverter.ToUInt32(z,4),error_range=BitConverter.ToUInt32(z,8),baseline_temp=BitConverter.ToUInt32(z,12),baseline_range=BitConverter.ToUInt32(z,16),candidates=BitConverter.ToUInt32(z,20),used=BitConverter.ToUInt32(z,24),changed=BitConverter.ToUInt32(z,28),rejected=BitConverter.ToUInt32(z,32)};
@@ -141,7 +146,7 @@ namespace VeloxEmu
                     }
                     guest=new {version=version,mode=BitConverter.ToUInt32(header,8),epochs=BitConverter.ToUInt32(header,12),
                         updates=BitConverter.ToUInt32(mem,0),occupied=occupied,q_crc=BitConverter.ToUInt32(blob,12),
-                        steps=BitConverter.ToUInt32(pol,off),random=BitConverter.ToUInt32(pol,off+4),explore=BitConverter.ToUInt32(pol,off+8),exploit=BitConverter.ToUInt32(pol,off+12),rates=rates,surprise=surprise,trace=trace,body=body};
+                        steps=BitConverter.ToUInt32(pol,off),random=BitConverter.ToUInt32(pol,off+4),explore=BitConverter.ToUInt32(pol,off+8),exploit=BitConverter.ToUInt32(pol,off+12),rates=rates,surprise=surprise,trace=trace,body=body,trust=trust};
                 }
                 return new {name=phase.Name,field=phase,start_instruction=StartInstruction,end_instruction=LiveSession.U64(live.State,"instructions"),
                     start_ticks=StartTicks,end_ticks=LiveSession.U64(live.State,"ticks"),start_seconds=StartSeconds,seconds=seconds,end_seconds=w.Seconds,
