@@ -201,3 +201,6 @@ The phased comparison adds mode 16 beside all three historical controls.
 No new sensor, phase flag or pose is supplied to the guest. Thresholds and
 boost duration are hypotheses; abrupt motion, noise and continuous changes
 may cause false detections or missed detections. No benefit assumed.
+
+## 0.8.7: timer-paced control experiment
+Four additional paced-* images retain their original learning modes and observer layouts. TIM2 runs modulo 65536 at abstract tick rate with PSC=0. Each decision interval reserves 4096 ticks for computation (motors off), then 32 PWM frames of 512 ticks, with falling edges scheduled at level*32 ticks. Total 20480 ticks per decision. GPIO is driven by guest polling, not hardware alternate-function PWM. Polling and MMIO instruction latency still introduce edge jitter, and the fixed computation window assumes the algorithm completes within 4096 ticks. Tests compare decision counts across modes and retain historical unpaced experiments. No Windows-side motor commands or new sensor information. Physical clock calibration and true hardware PWM remain future work.

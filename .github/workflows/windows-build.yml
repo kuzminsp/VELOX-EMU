@@ -279,6 +279,10 @@ jobs:
         shell: pwsh
         run: ./firmware/thermobot/compare-continuous.ps1
 
+      - name: Verify timer-paced control and matched decision counts
+        shell: pwsh
+        run: ./firmware/thermobot/compare-paced.ps1
+
       - name: Verify repeatable headless experiment
         shell: pwsh
         run: |

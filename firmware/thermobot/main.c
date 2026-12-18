@@ -40,6 +40,9 @@ typedef unsigned int u32;
 #ifndef SURPRISE
 #define SURPRISE 0
 #endif
+ #ifndef PACED
+#define PACED 0
+#endif
 #if SURPRISE
 #include "surprise.h"
 #endif
@@ -104,6 +107,31 @@ static u32 comfort(u32 x){
     u32 deficit=x<471u?471u-x:x>511u?x-511u:0u;
     return deficit>=200u?0u:1000u-((deficit<<2)+deficit);
 }
+#if PACED
+/* TIM2 free-running 16-bit counter. Polling GPIO PWM, not alternate-function
+ * hardware PWM. Reserve a fixed computation window with motors off. */
+#define TIM2_CNT MMIO(0x40000024)
+static void wait_until(u32 deadline){
+    while(((TIM2_CNT-deadline)&0xffffu)>=0x8000u){}
+}
+static void emit_paced(u32 a,u32 b,u32 start){
+    u32 base=(start+4096u)&0xffffu;
+    for(u32 frame=0;frame<32u;frame++){
+        wait_until(base);
+        u32 pins=(a?2u:0u)|(b?16u:0u);
+        MMIO(0x40011010)=pins;
+        if(a<=b){
+            if(a){wait_until((base+(a<<5))&0xffffu);MMIO(0x40011014)=2u;}
+            if(b){wait_until((base+(b<<5))&0xffffu);MMIO(0x40011014)=16u;}
+        }else{
+            if(b){wait_until((base+(b<<5))&0xffffu);MMIO(0x40011014)=16u;}
+            if(a){wait_until((base+(a<<5))&0xffffu);MMIO(0x40011014)=2u;}
+        }
+        base=(base+512u)&0xffffu;
+    }
+    wait_until(base);
+}
+#else
 static void emit(u32 a,u32 b){
     for(u32 frame=0;frame<32u;frame++)
         for(u32 phase=0;phase<16u;phase++){
@@ -112,6 +140,7 @@ static void emit(u32 a,u32 b){
             MMIO(0x40011014)=18u^pins;
         }
 }
+#endif
 void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
@@ -148,6 +177,15 @@ void main(void){
 #endif
 #if SURPRISE
     surprise_reset(&surprise);
+#endif
+#if PACED
+    MMIO(0x4002101c)|=1u;
+    MMIO(0x40000000)=0;
+    MMIO(0x40000028)=0;
+    MMIO(0x4000002c)=65535;
+    MMIO(0x40000014)=1;
+    MMIO(0x40000000)=1;
+    u32 epoch_start=TIM2_CNT;
 #endif
     for(;;){
         u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
@@ -240,7 +278,12 @@ void main(void){
 #if PREDICTIVE
         known=predict(&memory,obs.output0,obs.output1,predicted);
 #endif
+#if PACED
+        emit_paced(obs.output0,obs.output1,epoch_start);
+        epoch_start=(epoch_start+20480u)&0xffffu;
+#else
         emit(obs.output0,obs.output1);
+#endif
         obs.epochs++;
     }
 }
