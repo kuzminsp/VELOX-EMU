@@ -258,3 +258,16 @@ reliability weighting and zero-change centering. No claim of isolated
 weighting effect or calibrated probability. Both predictors and evidence
 are volatile; Q checkpoint unchanged. Four paired scenarios include X/Y
 reversals, diagonal reversal, static field, plus deterministic replay.
+
+## 0.9.1: bounded two-step sensorimotor lookahead
+Modes 23 (plan-control) and 24 (plan) share trust-weighted baseline and
+compute the same two-step proposals. Rank at most two first actions by
+Q plus confidence-weighted predicted reward; evaluate supported second
+choices in predicted observable state, subtract existing max-Q bootstrap,
+apply discounted bounded +/-64 uplift. Execute first action only; replan
+on real observation. No extra sensors or persistent action sequence.
+Forecasts marginal over pose; limited support, quantization and aliasing
+can make lookahead misleading. Eight bytes telemetry at 0x200003f8;
+1024 bytes static RAM, 1024 bytes remaining for stack. CI checks arithmetic,
+fallback and four paired scenarios plus replay. No superiority assumed.
+Selective build: bash firmware/thermobot/build.sh out paced-plan-control paced-plan

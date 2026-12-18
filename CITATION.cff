@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this experimental software, cite its exact commit and acknowledge Renvo Emulator."
+title: "VELOX ThermoBot: embedded adaptive agent experiments"
+type: software
+authors:
+  - name: "VELOX Lab (kuzminsp)"
+repository-code: "https://github.com/kuzminsp/VELOX-EMU"
+url: "https://github.com/kuzminsp/VELOX-EMU/tree/main/firmware/thermobot"
+version: "0.9.1-dev"
+license: "MIT OR Apache-2.0"
+keywords:
+  - embedded-ai
+  - reinforcement-learning
+  - ch32v003
+  - risc-v
+  - adaptive-robotics
+  - sensorimotor-learning
+references:
+  - type: software
+    title: "Renvo Emulator"
+    authors:
+      - name: "tinyrange and contributors"
+    repository-code: "https://github.com/tinyrange/renvo_emu"

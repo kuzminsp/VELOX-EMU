@@ -51,6 +51,8 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/body_test.c -o /tmp/body-test && /tmp/body-test
       - name: Test independent forecast reliability on host
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/trust_test.c -o /tmp/trust-test && /tmp/trust-test
+      - name: Test bounded two-step planning on host
+        run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/plan_test.c -o /tmp/plan-test && /tmp/plan-test
       - name: Build native firmware variants
         run: bash firmware/thermobot/build.sh out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -300,6 +302,10 @@ jobs:
       - name: Compare calibrated forecast guidance against fixed guidance
         shell: pwsh
         run: ./firmware/thermobot/compare-trust.ps1
+
+      - name: Compare two-step planning with matched control
+        shell: pwsh
+        run: ./firmware/thermobot/compare-plan.ps1
 
       - name: Verify repeatable headless experiment
         shell: pwsh

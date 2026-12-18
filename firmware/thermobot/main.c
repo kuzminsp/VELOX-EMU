@@ -58,6 +58,15 @@ typedef unsigned int u32;
 #ifndef TRUST_MODE
 #define TRUST_MODE 0
 #endif
+#ifndef PLAN_MODEL
+#define PLAN_MODEL 0
+#endif
+#ifndef PLAN_USE
+#define PLAN_USE 0
+#endif
+#if PLAN_MODEL
+#include "plan.h"
+#endif
 #if TRUST_MODEL
 #include "trust.h"
 #endif
@@ -130,6 +139,9 @@ __attribute__((section(".body_memory"))) volatile struct body_memory body;
 #if TRUST_MODEL
 __attribute__((section(".trust_memory"))) volatile struct trust_memory trust;
 #endif
+#if PLAN_MODEL
+__attribute__((section(".plan_memory"))) volatile struct plan_memory plan;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -178,7 +190,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=TRUST_MODEL?(20+TRUST_MODE):BODY_MODEL?(18+BODY_USE):TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=PLAN_MODEL?(23+PLAN_USE):TRUST_MODEL?(20+TRUST_MODE):BODY_MODEL?(18+BODY_USE):TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -219,6 +231,9 @@ void main(void){
 #endif
 #if TRUST_MODEL
     trust_reset(&trust);
+#endif
+#if PLAN_MODEL
+    plan_reset(&plan);
 #endif
 #if PACED
     MMIO(0x4002101c)|=1u;
@@ -308,7 +323,11 @@ void main(void){
 #if LIFE
 #if BODY_MODEL
 #if TRUST_MODEL
+#if PLAN_MODEL
+        struct choice chosen=plan_choose(&plan,&trust,&body,&surprise,&avoid,state,current0,current1,obs.rng,exploration_mask,PLAN_USE);
+#else
         struct choice chosen=trust_choose(&trust,&body,&surprise,&avoid,state,current0,current1,obs.rng,exploration_mask,TRUST_MODE);
+#endif
 #else
         struct choice chosen=body_choose(&body,&surprise,&avoid,state,current0,current1,obs.rng,exploration_mask,BODY_USE);
 #endif
