@@ -221,3 +221,22 @@ checkpoint ABI unchanged. Compare paced-trace versus paced-surprise in two
 A-B-A worlds plus deterministic boundary replay. Report propagation counts,
 positive/negative corrections, clears and max depth. CI verifies arithmetic,
 bounds, truncation and matched decision counts; superiority not required.
+
+## 0.8.9: learned sensorimotor model
+Two TIM2-paced variants, mode 18 (paced-body-control) and mode 19
+(paced-body), compute identical action-conditioned temperature/range
+predictions, ordinary Q updates and surprise handling. No eligibility
+history in either, to isolate the effect of model guidance. Temperature
+mean is reused from surprise_memory. Additional range mean Q4, absolute
+residual and sample count for each of 16 actions. 100 bytes at 0x20000374,
+984 bytes static RAM, 1064 bytes remaining for stack. Score both channels
+prospectively on identical supported transitions against zero-change
+baseline, then fit normal samples only; anomalous temperature transitions
+are scored but excluded from fitting. At greedy choices, supported actions
+(>=4 samples each, temperature spread <=4 ADC, range spread <=32 ADC)
+receive bounded [-128,128] predicted one-step reward bonus to Q. Only mode
+19 acts on the adjusted scores. Exploration and fallback unchanged.
+This is a marginal sensorimotor model, not an identified physical body or
+multi-step planning. It has no orientation/pose and may confound different
+contexts. Existing Q checkpoint unchanged; predictor volatile. CI compares
+both modes in X/Y reversal worlds and deterministic replay. No benefit assumed.

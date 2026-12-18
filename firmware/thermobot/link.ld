@@ -16,6 +16,7 @@ SECTIONS {
  .experience_report (NOLOAD) : { KEEP(*(.experience_report)) } > RAM
  .surprise (NOLOAD) : { KEEP(*(.surprise)) } > RAM
  .trace_memory (NOLOAD) : { KEEP(*(.trace_memory)) } > RAM
+ .body_memory (NOLOAD) : { KEEP(*(.body_memory)) } > RAM
  .data : { *(.data*) *(.sdata*) } > RAM AT> FLASH
  .bss (NOLOAD) : { *(.bss*) *(.sbss*) *(COMMON) } > RAM
  __stack_top = ORIGIN(RAM) + LENGTH(RAM);
@@ -44,6 +45,8 @@ SECTIONS {
  ASSERT(SIZEOF(.surprise) == 0 || ADDR(.surprise) == ORIGIN(RAM) + 792, "surprise address changed")
  ASSERT(SIZEOF(.trace_memory) == 0 || SIZEOF(.trace_memory) == 36, "trace layout changed")
  ASSERT(SIZEOF(.trace_memory) == 0 || ADDR(.trace_memory) == ORIGIN(RAM) + 884, "trace address changed")
- ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) + SIZEOF(.td) + SIZEOF(.avoid_policy) + SIZEOF(.avoid_memory) + SIZEOF(.experience_report) + SIZEOF(.surprise) + SIZEOF(.trace_memory) <= 1024, "insufficient stack reserve")
+ ASSERT(SIZEOF(.body_memory) == 0 || SIZEOF(.body_memory) == 100, "body layout changed")
+ ASSERT(SIZEOF(.body_memory) == 0 || ADDR(.body_memory) == ORIGIN(RAM) + 884, "body address changed")
+ ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) + SIZEOF(.td) + SIZEOF(.avoid_policy) + SIZEOF(.avoid_memory) + SIZEOF(.experience_report) + SIZEOF(.surprise) + SIZEOF(.trace_memory) + SIZEOF(.body_memory) <= 1024, "insufficient stack reserve")
  /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }

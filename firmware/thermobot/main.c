@@ -46,6 +46,15 @@ typedef unsigned int u32;
 #ifndef TRACE_LEARN
 #define TRACE_LEARN 0
 #endif
+ #ifndef BODY_MODEL
+#define BODY_MODEL 0
+#endif
+#ifndef BODY_USE
+#define BODY_USE 0
+#endif
+#if BODY_MODEL
+#include "body.h"
+#endif
 #if TRACE_LEARN
 #include "trace.h"
 #endif
@@ -106,6 +115,9 @@ __attribute__((section(".surprise"))) volatile struct surprise_memory surprise;
 #if TRACE_LEARN
 __attribute__((section(".trace_memory"))) volatile struct trace_memory trace;
 #endif
+#if BODY_MODEL
+__attribute__((section(".body_memory"))) volatile struct body_memory body;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -154,7 +166,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=BODY_MODEL?(18+BODY_USE):TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -190,6 +202,9 @@ void main(void){
 #if TRACE_LEARN
     trace_reset(&trace);
 #endif
+#if BODY_MODEL
+    body_reset(&body);
+#endif
 #if PACED
     MMIO(0x4002101c)|=1u;
     MMIO(0x40000000)=0;
@@ -219,6 +234,9 @@ void main(void){
         int avoid_delta=obs.epochs?(int)current0-(int)avoid_previous0:0;
         u32 state=avoid_state(current0,avoid_delta,current1);
 #if SURPRISE
+ #if BODY_MODEL
+        if(obs.epochs)body_observe(&body,&surprise,avoid_previous_action,avoid_delta,(int)current1-(int)avoid_previous1);
+#endif
         u32 shock=obs.epochs?surprise_observe(&surprise,avoid_previous_action,avoid_delta):0;
         if(shock)surprise_soften(&surprise,&avoid,avoid_previous_state,state);
 #if TRACE_LEARN
@@ -270,7 +288,11 @@ void main(void){
         // Only adaptive mode is allowed to act on the learned prediction.
 #if AVOID
 #if LIFE
+#if BODY_MODEL
+        struct choice chosen=body_choose(&body,&surprise,&avoid,state,current0,current1,obs.rng,exploration_mask,BODY_USE);
+#else
         struct choice chosen=avoid_choose_rate(&avoid,state,obs.rng,1,exploration_mask);
+#endif
 #else
         struct choice chosen=avoid_choose(&avoid,state,obs.rng,obs.mode!=12);
 #endif
