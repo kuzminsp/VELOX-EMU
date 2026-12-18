@@ -28,7 +28,7 @@ static inline void trust_observe(volatile struct trust_memory *r,
     unsigned int a,int dt,int dr){
     unsigned int e=(unsigned int)(body_abs(dt*16-t->mean[a])+15)/16u;
     if(body_abs(dt)>=24||(t->count[a]>=4&&e>=12&&e>4u*t->spread[a]+4u)){
-        trust_temp(r,a)=0;trust_range(r,a)=0;return;
+        r->confidence[a]=0x77u;return;
     }
     if(t->count[a]<4||b->range_count[a]<4)return;
     r->scored++;

@@ -5,8 +5,7 @@ function Phase([string]$Name,[double]$Base,[double]$GX,[double]$GY,[int]$Instruc
 }
 $cases=@(
     @{name='x-reversal';seed=123;world=@{HeadingDegrees=0};phases=@((Phase 'A' 16 14 0),(Phase 'B' 30 (-14) 0),(Phase 'A-return' 16 14 0))},
-    @{name='y-reversal';seed=456;world=@{StartX=200;StartY=250;HeadingDegrees=90};phases=@((Phase 'A' 17 0 14),(Phase 'B' 31 0 (-14)),(Phase 'A-return' 17 0 14))}
-,
+    @{name='y-reversal';seed=456;world=@{StartX=200;StartY=250;HeadingDegrees=90};phases=@((Phase 'A' 17 0 14),(Phase 'B' 31 0 (-14)),(Phase 'A-return' 17 0 14))},
     @{name='diagonal-reversal';seed=789;world=@{StartX=350;StartY=250;HeadingDegrees=45};phases=@((Phase 'A' 16 7 7),(Phase 'B' 30 (-7) (-7)),(Phase 'A-return' 16 7 7))},
     @{name='static-field';seed=987;world=@{StartX=250;StartY=750;HeadingDegrees=270};phases=@((Phase 'A' 17 0 14),(Phase 'B' 17 0 14),(Phase 'A-return' 17 0 14))}
 )
