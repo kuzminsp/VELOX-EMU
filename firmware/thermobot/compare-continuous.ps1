@@ -1,15 +1,26 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 $ErrorActionPreference='Stop'
-function Phase($Name,$Base,$GX,$GY,$Instructions=2000000){
+function Phase([string]$Name,[double]$Base,[double]$GX,[double]$GY,[int]$Instructions=2000000){
     return @{Name=$Name;Instructions=$Instructions;TemperatureBase=$Base;GradientX=$GX;GradientY=$GY;Wave=0}
 }
 $cases=@(
-    @{name='x-reversal';seed=123;world=@{HeadingDegrees=0};phases=@((Phase 'A' 16 14 0),(Phase 'B' 30 -14 0),(Phase 'A-return' 16 14 0))},
-    @{name='y-reversal';seed=456;world=@{StartX=200;StartY=250;HeadingDegrees=90};phases=@((Phase 'A' 17 0 14),(Phase 'B' 31 0 -14),(Phase 'A-return' 17 0 14))}
+    @{name='x-reversal';seed=123;world=@{HeadingDegrees=0};phases=@((Phase 'A' 16 14 0),(Phase 'B' 30 (-14) 0),(Phase 'A-return' 16 14 0))},
+    @{name='y-reversal';seed=456;world=@{StartX=200;StartY=250;HeadingDegrees=90};phases=@((Phase 'A' 17 0 14),(Phase 'B' 31 0 (-14)),(Phase 'A-return' 17 0 14))}
 )
 function Check-Close($A,$B,$Label){
     if([Math]::Abs([double]$A-[double]$B) -gt 0.000001){throw "Phase accounting mismatch: $Label ($A versus $B)"}
 }
+function Field-Temperature($Spec,$Pose,$World){
+    # Force numeric arithmetic: untyped negative arguments may be strings in PowerShell.
+    $x=[double]$Pose.x_mm/[double]$World.width
+    $y=[double]$Pose.y_mm/[double]$World.height
+    return ([double]$Spec.TemperatureBase + [double]$Spec.GradientX*$x + [double]$Spec.GradientY*$y + [double]$Spec.Wave*[Math]::Sin(2*[Math]::PI*$y))
+}
+# Validate both negative gradients before committing to long emulator runs.
+$probePose=@{x_mm=200.0;y_mm=250.0}
+$probeWorld=@{width=1000.0;height=1000.0}
+Check-Close (Field-Temperature $cases[0].phases[1] $probePose $probeWorld) 27.2 'negative X gradient'
+Check-Close (Field-Temperature $cases[1].phases[1] $probePose $probeWorld) 27.5 'negative Y gradient'
 function Run-Continuous($Case,$Mode,$Repeat=1){
     $name="$($Case.name)-$Mode"
     $output="continuous-$name"
@@ -36,7 +47,7 @@ function Run-Continuous($Case,$Mode,$Repeat=1){
             if($p.guest.mode -ne $expectedMode -or $p.guest.occupied -gt 288 -or $p.guest.steps -lt 10){throw "Invalid guest phase snapshot"}
             foreach($edge in @('start_pose','end_pose')){
                 $pose=$p.$edge
-                $temp=$spec.TemperatureBase+$spec.GradientX*$pose.x_mm/$t.initial.width+$spec.GradientY*$pose.y_mm/$t.initial.height+$spec.Wave*[Math]::Sin(2*[Math]::PI*$pose.y_mm/$t.initial.height)
+                $temp=Field-Temperature $spec $pose $t.initial
                 Check-Close $pose.temp_c $temp "$($p.name) $edge temperature"
             }
             if($prior){
@@ -77,7 +88,7 @@ foreach($case in $cases){
     $pairs+=@{case=$case.name;random=$random;fixed=$fixed;adaptive=$adaptive}
 }
 # Non-round boundary regression, with exactly the same initial conditions and firmware twice.
-$short=@{name='boundary-replay';seed=789;world=@{HeadingDegrees=90};phases=@((Phase 'A' 16 14 0 201123),(Phase 'B' 30 -14 0 203456),(Phase 'A-return' 16 14 0 205789))}
+$short=@{name='boundary-replay';seed=789;world=@{HeadingDegrees=90};phases=@((Phase 'A' 16 14 0 201123),(Phase 'B' 30 (-14) 0 203456),(Phase 'A-return' 16 14 0 205789))}
 $replay=Run-Continuous $short 'life' 2
 $report=@{pairs=$pairs;boundary_replay=$replay;note='One uninterrupted guest session per trial; thermal field switches at instruction boundaries only. Robot pose, SRAM and counters are never reset. Phase snapshots may interrupt a guest update and reflect raw counters. First comfort is sampled at host integration steps, not continuous dwell. Comparison is descriptive, not a claim of adaptation superiority.'}
 $report | ConvertTo-Json -Depth 16 | Set-Content dist/THERMOBOT-CONTINUOUS.json
