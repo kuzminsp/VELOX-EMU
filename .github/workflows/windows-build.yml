@@ -45,6 +45,8 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/experience_test.c -o /tmp/experience-test && /tmp/experience-test
       - name: Test surprise prediction and selective forgetting on host
         run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/surprise_test.c -o /tmp/surprise-test && /tmp/surprise-test
+      - name: Test truncated eligibility history on host
+        run: cc -std=c99 -Wall -Wextra -Werror -O2 firmware/thermobot/trace_test.c -o /tmp/trace-test && /tmp/trace-test
       - name: Build native firmware variants
         run: bash firmware/thermobot/build.sh out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -282,6 +284,10 @@ jobs:
       - name: Verify timer-paced control and matched decision counts
         shell: pwsh
         run: ./firmware/thermobot/compare-paced.ps1
+
+      - name: Compare temporal credit assignment with matched control
+        shell: pwsh
+        run: ./firmware/thermobot/compare-trace.ps1
 
       - name: Verify repeatable headless experiment
         shell: pwsh

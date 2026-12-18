@@ -15,6 +15,7 @@ SECTIONS {
  .avoid_memory (NOLOAD) : { KEEP(*(.avoid_memory)) } > RAM
  .experience_report (NOLOAD) : { KEEP(*(.experience_report)) } > RAM
  .surprise (NOLOAD) : { KEEP(*(.surprise)) } > RAM
+ .trace_memory (NOLOAD) : { KEEP(*(.trace_memory)) } > RAM
  .data : { *(.data*) *(.sdata*) } > RAM AT> FLASH
  .bss (NOLOAD) : { *(.bss*) *(.sbss*) *(COMMON) } > RAM
  __stack_top = ORIGIN(RAM) + LENGTH(RAM);
@@ -41,6 +42,8 @@ SECTIONS {
  ASSERT(SIZEOF(.experience_report) == 0 || SIZEOF(.text) <= 0x3c00, "experience flash overlap")
  ASSERT(SIZEOF(.surprise) == 0 || SIZEOF(.surprise) == 92, "surprise layout changed")
  ASSERT(SIZEOF(.surprise) == 0 || ADDR(.surprise) == ORIGIN(RAM) + 792, "surprise address changed")
- ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) + SIZEOF(.td) + SIZEOF(.avoid_policy) + SIZEOF(.avoid_memory) + SIZEOF(.experience_report) + SIZEOF(.surprise) <= 1024, "insufficient stack reserve")
+ ASSERT(SIZEOF(.trace_memory) == 0 || SIZEOF(.trace_memory) == 36, "trace layout changed")
+ ASSERT(SIZEOF(.trace_memory) == 0 || ADDR(.trace_memory) == ORIGIN(RAM) + 884, "trace address changed")
+ ASSERT(SIZEOF(.observation) + SIZEOF(.association) + SIZEOF(.prediction) + SIZEOF(.policy) + SIZEOF(.context) + SIZEOF(.td) + SIZEOF(.avoid_policy) + SIZEOF(.avoid_memory) + SIZEOF(.experience_report) + SIZEOF(.surprise) + SIZEOF(.trace_memory) <= 1024, "insufficient stack reserve")
  /DISCARD/ : { *(.comment) *(.eh_frame*) }
 }

@@ -43,6 +43,12 @@ typedef unsigned int u32;
  #ifndef PACED
 #define PACED 0
 #endif
+#ifndef TRACE_LEARN
+#define TRACE_LEARN 0
+#endif
+#if TRACE_LEARN
+#include "trace.h"
+#endif
 #if SURPRISE
 #include "surprise.h"
 #endif
@@ -97,6 +103,9 @@ __attribute__((section(".experience_report"))) volatile struct experience_report
 #if SURPRISE
 __attribute__((section(".surprise"))) volatile struct surprise_memory surprise;
 #endif
+#if TRACE_LEARN
+__attribute__((section(".trace_memory"))) volatile struct trace_memory trace;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -145,7 +154,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=TRACE_LEARN?17:SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -178,6 +187,9 @@ void main(void){
 #if SURPRISE
     surprise_reset(&surprise);
 #endif
+#if TRACE_LEARN
+    trace_reset(&trace);
+#endif
 #if PACED
     MMIO(0x4002101c)|=1u;
     MMIO(0x40000000)=0;
@@ -209,11 +221,20 @@ void main(void){
 #if SURPRISE
         u32 shock=obs.epochs?surprise_observe(&surprise,avoid_previous_action,avoid_delta):0;
         if(shock)surprise_soften(&surprise,&avoid,avoid_previous_state,state);
+#if TRACE_LEARN
+        if(shock)trace_clear(&trace);
+#endif
         if(obs.epochs&&!shock){
             if(surprise.boost)surprise.fast_updates++;
+#if TRACE_LEARN
+            trace_update(&trace,&avoid,avoid_previous_state,avoid_previous_action,state,
+                td_reward(avoid_previous0,current0),proximity_reward(avoid_previous1,current1),
+                current1<AVOID_NEAR,surprise.boost!=0);
+#else
             avoid_update_rate(&avoid,avoid_previous_state,avoid_previous_action,state,
                 td_reward(avoid_previous0,current0),proximity_reward(avoid_previous1,current1),
                 current1<AVOID_NEAR,1,surprise.boost?2:4);
+#endif
         }
 #else
         if(obs.epochs)avoid_update(&avoid,avoid_previous_state,avoid_previous_action,state,
@@ -252,6 +273,9 @@ void main(void){
         struct choice chosen=avoid_choose_rate(&avoid,state,obs.rng,1,exploration_mask);
 #else
         struct choice chosen=avoid_choose(&avoid,state,obs.rng,obs.mode!=12);
+#endif
+ #if TRACE_LEARN
+        if(chosen.kind!=2)trace_clear(&trace);
 #endif
         avoid_previous_state=state;avoid_previous_action=chosen.selected;
         avoid.last_state=state;avoid.last_action=chosen.selected;

@@ -204,3 +204,20 @@ may cause false detections or missed detections. No benefit assumed.
 
 ## 0.8.7: timer-paced control experiment
 Four additional paced-* images retain their original learning modes and observer layouts. TIM2 runs modulo 65536 at abstract tick rate with PSC=0. Each decision interval reserves 4096 ticks for computation (motors off), then 32 PWM frames of 512 ticks, with falling edges scheduled at level*32 ticks. Total 20480 ticks per decision. GPIO is driven by guest polling, not hardware alternate-function PWM. Polling and MMIO instruction latency still introduce edge jitter, and the fixed computation window assumes the algorithm completes within 4096 ticks. Tests compare decision counts across modes and retain historical unpaced experiments. No Windows-side motor commands or new sensor information. Physical clock calibration and true hardware PWM remain future work.
+
+## 0.8.8: truncated eligibility history
+Mode 17 (paced-trace) adds a 36-byte record at 0x20000374, total static
+RAM 920 bytes, leaving 1128 bytes for stack. Retains TIM2 pacing and mode 16
+surprise logic. Six recent unique state/action keys, newest first. Each
+ordinary transition computes the same pre-update TD error as the baseline,
+updates the current Q cell, then applies alpha*error/2, /4, ... /64 to the
+retained preceding keys (integer truncation; no second update of current
+key). Repeated keys move to front. Clear history on surprise or before a
+non-greedy choice (including cold fallback); this is a truncated Watkins-style
+heuristic, not exact dense Q(lambda). No sensor history beyond encoded states,
+no explicit learned sequences or macro-actions. Q values remain bounded and
+visited masks unchanged by propagation. History is volatile across reboot;
+checkpoint ABI unchanged. Compare paced-trace versus paced-surprise in two
+A-B-A worlds plus deterministic boundary replay. Report propagation counts,
+positive/negative corrections, clears and max depth. CI verifies arithmetic,
+bounds, truncation and matched decision counts; superiority not required.
