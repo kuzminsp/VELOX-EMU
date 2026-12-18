@@ -37,6 +37,12 @@ typedef unsigned int u32;
 #ifndef LIFE
 #define LIFE 0
 #endif
+#ifndef SURPRISE
+#define SURPRISE 0
+#endif
+#if SURPRISE
+#include "surprise.h"
+#endif
 #if ASSOCIATIVE
 #include "memory.h"
 #endif
@@ -85,6 +91,9 @@ __attribute__((section(".avoid_memory"))) volatile struct avoid_memory avoid;
 #if LIFE
 __attribute__((section(".experience_report"))) volatile struct experience_report experience;
 #endif
+#if SURPRISE
+__attribute__((section(".surprise"))) volatile struct surprise_memory surprise;
+#endif
 static u32 random_word(u32 x){x^=x<<13;x^=x>>17;x^=x<<5;return x;}
 static u32 sample(u32 channel){
     MMIO(0x40012434)=channel;
@@ -107,7 +116,7 @@ void main(void){
     MMIO(0x40021018)|=0x210u;
     MMIO(0x40011000)=(MMIO(0x40011000)&~0x000f00f0u)|0x00030030u;
     MMIO(0x40011014)=18u;
-    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
+    obs.magic=0x54424f54u;obs.version=LIFE?8:AVOID?7:TD?6:CONTEXTUAL?5:POLICY?4:PREDICTIVE?3:ASSOCIATIVE?2:1;obs.mode=SURPRISE?16:LIFE?15:AVOID?(12+AVOID_MODE):TD?(9+TD_MODE):CONTEXTUAL?(6+CONTEXT_MODE):POLICY?(4+ADAPTIVE):PREDICTIVE?3:ASSOCIATIVE?2:SPONTANEOUS;
     obs.epochs=0;obs.rng=0x12345678u;obs.output0=0;obs.output1=0;
 #if ASSOCIATIVE
     memory_reset(&memory);
@@ -137,6 +146,9 @@ void main(void){
     experience_reset(&experience);
     experience_load(&avoid,&experience,(const volatile struct experience_blob*)0x00003c00u);
 #endif
+#if SURPRISE
+    surprise_reset(&surprise);
+#endif
     for(;;){
         u32 current0=sample(0),current1=sample(1),current_comfort=comfort(current0);
 #if CONTEXTUAL
@@ -156,11 +168,25 @@ void main(void){
 #if AVOID
         int avoid_delta=obs.epochs?(int)current0-(int)avoid_previous0:0;
         u32 state=avoid_state(current0,avoid_delta,current1);
+#if SURPRISE
+        u32 shock=obs.epochs?surprise_observe(&surprise,avoid_previous_action,avoid_delta):0;
+        if(shock)surprise_soften(&surprise,&avoid,avoid_previous_state,state);
+        if(obs.epochs&&!shock){
+            if(surprise.boost)surprise.fast_updates++;
+            avoid_update_rate(&avoid,avoid_previous_state,avoid_previous_action,state,
+                td_reward(avoid_previous0,current0),proximity_reward(avoid_previous1,current1),
+                current1<AVOID_NEAR,1,surprise.boost?2:4);
+        }
+#else
         if(obs.epochs)avoid_update(&avoid,avoid_previous_state,avoid_previous_action,state,
             td_reward(avoid_previous0,current0),proximity_reward(avoid_previous1,current1),
             current1<AVOID_NEAR,obs.mode!=13);
+#endif
 #if LIFE
         u32 exploration_mask=experience_rate(&experience,current0,current1,avoid.last_reward,obs.epochs!=0);
+#if SURPRISE
+        if(surprise.boost){exploration_mask=1;surprise.boost--;}
+#endif
 #endif
         avoid_previous0=current0;avoid_previous1=current1;
 #endif

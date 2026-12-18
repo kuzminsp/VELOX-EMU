@@ -182,3 +182,22 @@ non-multiple-of-1000 boundaries and reproducibility. Artifacts:
 The comparison is descriptive: virtual time is instruction-scaled, not
 cycle-accurate, and mode 15 has additional instruction overhead.
 This release changes the experimental environment, not the guest firmware.
+
+## 0.8.6: unexpected sensory transitions
+Mode 16 (thermobot-surprise) preserves observer version 8 and the 628-byte
+Q-table checkpoint ABI. A new 92-byte report/predictor at 0x20000318 holds
+16 action-conditioned temperature means (Q4), mean absolute residuals and
+sample counters plus seven uint32 telemetry words. Static RAM 884 bytes.
+Before learning, test whether the observed temperature delta is at least
+24 ADC counts (~1.17 C), or after four ordinary samples whether the residual
+is >=12 counts and exceeds 4*spread+4. Such a transition is ambiguous, not
+proof of external change. Exclude it from the predictor and Q update; halve
+visited values in only the previous/current state rows, leaving masks intact.
+For 24 choices boost exploration to 50% and use alpha=1/2 on subsequent
+ordinary transitions (the final boosted choice is followed by normal alpha).
+Otherwise retain life policy and alpha=1/4. The predictor itself is volatile;
+only Q values and visited masks survive via the existing host checkpoint.
+The phased comparison adds mode 16 beside all three historical controls.
+No new sensor, phase flag or pose is supplied to the guest. Thresholds and
+boost duration are hypotheses; abrupt motion, noise and continuous changes
+may cause false detections or missed detections. No benefit assumed.

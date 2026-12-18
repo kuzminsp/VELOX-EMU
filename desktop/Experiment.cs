@@ -122,14 +122,18 @@ namespace VeloxEmu
                     byte[] blob=ExperienceBlob(mem,44);
                     uint occupied=0;
                     for(int j=0;j<18;j++){uint mask=BitConverter.ToUInt16(mem,620+j*2);for(int b=0;b<16;b++)if((mask&(1u<<b))!=0)occupied++;}
-                    object rates=null;
+                    object rates=null, surprise=null;
+                    if(BitConverter.ToUInt32(header,8)==16){
+                        byte[] z=live.Memory(0x20000318UL,92);
+                        surprise=new {scored=BitConverter.ToUInt32(z,0),shocks=BitConverter.ToUInt32(z,4),softened=BitConverter.ToUInt32(z,8),fast_updates=BitConverter.ToUInt32(z,12),boost=BitConverter.ToUInt32(z,16),skipped=BitConverter.ToUInt32(z,20),peak_error=BitConverter.ToUInt32(z,24)};
+                    }
                     if(version==8){
                         byte[] ex=live.Memory(0x200002fcUL,28);
                         rates=new {low=BitConverter.ToUInt32(ex,16),normal=BitConverter.ToUInt32(ex,20),high=BitConverter.ToUInt32(ex,24)};
                     }
                     guest=new {version=version,mode=BitConverter.ToUInt32(header,8),epochs=BitConverter.ToUInt32(header,12),
                         updates=BitConverter.ToUInt32(mem,0),occupied=occupied,q_crc=BitConverter.ToUInt32(blob,12),
-                        steps=BitConverter.ToUInt32(pol,off),random=BitConverter.ToUInt32(pol,off+4),explore=BitConverter.ToUInt32(pol,off+8),exploit=BitConverter.ToUInt32(pol,off+12),rates=rates};
+                        steps=BitConverter.ToUInt32(pol,off),random=BitConverter.ToUInt32(pol,off+4),explore=BitConverter.ToUInt32(pol,off+8),exploit=BitConverter.ToUInt32(pol,off+12),rates=rates,surprise=surprise};
                 }
                 return new {name=phase.Name,field=phase,start_instruction=StartInstruction,end_instruction=LiveSession.U64(live.State,"instructions"),
                     start_ticks=StartTicks,end_ticks=LiveSession.U64(live.State,"ticks"),start_seconds=StartSeconds,seconds=seconds,end_seconds=w.Seconds,

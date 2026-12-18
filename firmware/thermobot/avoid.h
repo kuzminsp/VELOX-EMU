@@ -41,13 +41,13 @@ static inline int avoid_best(const volatile struct avoid_memory *m,unsigned int 
     }
     return seen?best:0;
 }
-static inline void avoid_update(volatile struct avoid_memory *m,unsigned int state,
+static inline void avoid_update_rate(volatile struct avoid_memory *m,unsigned int state,
     unsigned int action,unsigned int next,int thermal,int proximity,unsigned int near,
-    unsigned int use_proximity){
+    unsigned int use_proximity,unsigned int divisor){
     int reward=thermal+(use_proximity?proximity:0);
     int bootstrap=(avoid_best(m,next)*7)/8;
     int old=m->q[state][action],error=reward+bootstrap-old;
-    int step=error/4;if(!step&&error)step=error>0?1:-1;
+    int step=divisor==2?error/2:error/4;if(!step&&error)step=error>0?1:-1;
     int q=old+step;if(q>TD_LIMIT)q=TD_LIMIT;if(q<-TD_LIMIT)q=-TD_LIMIT;
     unsigned int bit=1u<<action;
     if(!(m->visited[state]&bit))m->occupied++;
@@ -57,6 +57,11 @@ static inline void avoid_update(volatile struct avoid_memory *m,unsigned int sta
     if(bootstrap)m->bootstrap_nonzero++;
     m->near_steps+=near;m->total_reward+=reward;
     m->total_thermal+=thermal;m->total_proximity+=proximity;m->updates++;
+}
+static inline void avoid_update(volatile struct avoid_memory *m,unsigned int state,
+    unsigned int action,unsigned int next,int thermal,int proximity,unsigned int near,
+    unsigned int use_proximity){
+    avoid_update_rate(m,state,action,next,thermal,proximity,near,use_proximity,4);
 }
 static inline struct choice avoid_choose_rate(const volatile struct avoid_memory *m,
     unsigned int state,unsigned int rng,unsigned int adaptive,unsigned int mask_rate){

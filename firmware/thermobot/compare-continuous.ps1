@@ -26,16 +26,16 @@ function Run-Continuous($Case,$Mode,$Repeat=1){
     $output="continuous-$name"
     $total=0;foreach($phase in $Case.phases){$total+=$phase.Instructions}
     $config=@{Firmware="thermobot/thermobot-$Mode.bin";Output=$output;Instructions=$total;TicksPerSecond=100000;Obstacles=$true;Repeat=$Repeat;Trace=$false;ObserveThermobot=$true;Seed=$Case.seed;World=$Case.world;ThermalPhases=$Case.phases}
-    if($Mode -eq 'life'){$config.ExperienceCheckpoint=$true}
+    if($Mode -in @('life','surprise')){$config.ExperienceCheckpoint=$true}
     $config | ConvertTo-Json -Depth 8 | Set-Content dist/continuous.json
     & dist/VELOX-Experiment.exe dist/continuous.json | Out-Null
     if($LASTEXITCODE -ne 0){throw "Continuous experiment failed: $name"}
     $r=@(Get-Content "dist/$output/summary.json" -Raw | ConvertFrom-Json)
     if($r.Count -ne $Repeat){throw "Wrong continuous trial count"}
-    $expectedMode=switch($Mode){'avoid-control'{12};'avoid-balanced'{14};'life'{15}}
+    $expectedMode=switch($Mode){'avoid-control'{12};'avoid-balanced'{14};'life'{15};'surprise'{16}}
     foreach($t in $r){
         if($t.instructions -ne $total -or $t.observation.mode -ne $expectedMode -or $t.phases.Count -ne $Case.phases.Count){throw "Continuous guest incomplete"}
-        if($Mode -eq 'life' -and ($t.experience.accepted -ne 1 -or $t.experience.restored -ne 0)){throw "Continuous guest not a cold boot"}
+        if($Mode -in @('life','surprise') -and ($t.experience.accepted -ne 1 -or $t.experience.restored -ne 0)){throw "Continuous guest not a cold boot"}
         $prior=$null;$end=0
         $sums=@{seconds=0.0;comfort_seconds=0.0;contact_seconds=0.0;discomfort_degree_seconds=0.0;travel_mm=0.0}
         for($i=0;$i -lt $t.phases.Count;$i++){
@@ -80,17 +80,20 @@ function Run-Continuous($Case,$Mode,$Repeat=1){
 $pairs=@()
 foreach($case in $cases){
     $results=@{}
-    foreach($mode in @('avoid-control','avoid-balanced','life')){$results[$mode]=Run-Continuous $case $mode}
-    $random=$results['avoid-control'];$fixed=$results['avoid-balanced'];$adaptive=$results['life']
-    foreach($other in @($fixed,$adaptive)){
+    foreach($mode in @('avoid-control','avoid-balanced','life','surprise')){$results[$mode]=Run-Continuous $case $mode}
+    $random=$results['avoid-control'];$fixed=$results['avoid-balanced'];$adaptive=$results['life'];$surprise=$results['surprise']
+    foreach($other in @($fixed,$adaptive,$surprise)){
         if(($random.initial | ConvertTo-Json -Depth 8 -Compress) -ne ($other.initial | ConvertTo-Json -Depth 8 -Compress)){throw "Unpaired starting worlds"}
     }
-    $pairs+=@{case=$case.name;random=$random;fixed=$fixed;adaptive=$adaptive}
+    $pairs+=@{case=$case.name;random=$random;fixed=$fixed;adaptive=$adaptive;surprise=$surprise}
 }
 # Non-round boundary regression, with exactly the same initial conditions and firmware twice.
 $short=@{name='boundary-replay';seed=789;world=@{HeadingDegrees=90};phases=@((Phase 'A' 16 14 0 201123),(Phase 'B' 30 (-14) 0 203456),(Phase 'A-return' 16 14 0 205789))}
 $replay=Run-Continuous $short 'life' 2
-$report=@{pairs=$pairs;boundary_replay=$replay;note='One uninterrupted guest session per trial; thermal field switches at instruction boundaries only. Robot pose, SRAM and counters are never reset. Phase snapshots may interrupt a guest update and reflect raw counters. First comfort is sampled at host integration steps, not continuous dwell. Comparison is descriptive, not a claim of adaptation superiority.'}
+$shockTotal=0
+foreach($pair in $pairs){$g=$pair.surprise.phases[-1].guest.surprise;if($g.shocks -ne $g.skipped -or $g.fast_updates -lt 1){throw 'Invalid surprise learning telemetry'};$shockTotal+=$g.shocks}
+if($shockTotal -lt 1){throw 'No anomalous transitions detected'}
+$report=@{shock_total=$shockTotal;pairs=$pairs;boundary_replay=$replay;note='One uninterrupted guest session per trial; thermal field switches at instruction boundaries only. Robot pose, SRAM and counters are never reset. Phase snapshots may interrupt a guest update and reflect raw counters. First comfort is sampled at host integration steps, not continuous dwell. Comparison is descriptive, not a claim of adaptation superiority.'}
 $report | ConvertTo-Json -Depth 16 | Set-Content dist/THERMOBOT-CONTINUOUS.json
 $report | ConvertTo-Json -Depth 16 -Compress | Write-Output
 Remove-Item dist/continuous.json
